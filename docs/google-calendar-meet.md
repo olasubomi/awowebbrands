@@ -92,10 +92,10 @@ A failed Google callback now shows a specific reason and a `SWS-GOOGLE` support 
 
 These classifications do not prove the cause of earlier generic failures; a fresh attempt is required to capture it. Production remains disabled until live OAuth, Calendar creation, and Meet synchronization are verified.
 
-## Website agendas
+## Website calendar
 
-The Events page groups SWS events by day using the viewer’s local time zone. Public and signed-in listings retain their existing audience, RSVP and attendance rules.
+Events shows a navigable month grid and switches to a dated agenda on narrow screens. Times use the viewer’s local zone. Selecting an SWS event opens its detail page with the existing RSVP and organizer attendance controls. The public and signed-in calendar use their existing event audience rules.
 
-Organizers with a connected SWS calendar can select a month and choose **Show Google calendar**. This read-only agenda lists events from the organizer’s linked SWS Google calendar, including Google-only events and occurrences of recurring Google events. It does not import events into SWS. It uses the existing app-created calendar permission, and returns only titles, dates and Google event links to the connected organizer.
+Organizers can include Google-only events from their connected SWS Google calendar. Linked Google copies are excluded from this read-only overlay, so SWS events stay listed once and retain their SWS visibility and controls. Google-only entries open in Google Calendar and are not imported into SWS.
 
-The agenda endpoint is `GET /api/workspace/google-calendar/agenda?start=<ISO UTC>&end=<ISO UTC>`, with optional `page` from the previous response. The server limits the date range to 32 days and selects the calendar from the organizer’s private connection.
+The SWS event list APIs accept a paired UTC `start` and `end` range of up to 32 days, with optional `after` for pagination. The organizer-only Google overlay uses `GET /api/workspace/google-calendar/agenda?start=<ISO UTC>&end=<ISO UTC>`, with optional `page`. The server selects the calendar from the organizer’s connection. The UI loads up to 250 entries per source for a month and flags any truncation.

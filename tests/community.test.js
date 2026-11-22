@@ -16,7 +16,7 @@ async function fixture(t, options = {}) {
   const community = {
     async create(data, actor) { const event = { _id: randomUUID(), ...data, version: 0, createdBy: actor, updatedAt: new Date() }; events.set(event._id, event); return event; },
     async get(id) { return events.get(id); },
-    async list({ audience, past }) { return { events: [...events.values()].filter(e => audience.includes(e.visibility) && (past ? +e.endsAt <= Date.now() : +e.endsAt > Date.now())), next: null }; },
+    async list({ audience, past, range }) { return { events: [...events.values()].filter(e => audience.includes(e.visibility) && (range ? e.startsAt < range.end && e.endsAt > range.start : past ? +e.endsAt <= Date.now() : +e.endsAt > Date.now())), next: null }; },
     async response(event, user) { return responses.get(event + ':' + user); },
     async update(id, data, version) { const e = events.get(id); if (!e || e.version !== version) return null; Object.assign(e, data, { version: version + 1 }); return e; },
     async rsvp(eventId, userId, email, rsvp) { const id = eventId + ':' + userId, row = responses.get(id) || { _id: id, eventId, userId, email, attendance: 'unconfirmed', version: 0 }; row.rsvp = rsvp; responses.set(id, row); return row; },
@@ -50,6 +50,20 @@ test('public browsing hides member/staff events, meeting links and rosters; appr
   for (const path of ['/api/admin/team', '/api/admin/inquiries', '/api/workspace/jira', '/api/workspace/google-calendar', '/api/workspace/events/' + publicEvent._id + '/participants']) assert.equal((await f.request(path, cookie)).status, 403);
   assert.equal((await f.request('/api/workspace/events', cookie, 'POST', input())).status, 403);
   assert.equal((await f.request('/api/workspace/attendance?userId=other', cookie)).status, 400);
+});
+test('calendar month includes past events and respects audience boundaries', async t => {
+  const f = await fixture(t), cookie = await f.login('member@example.com');
+  for (const visibility of ['public', 'members', 'staff']) {
+    const event = await f.community.create(validateEvent(input({ visibility })), 'actor');
+    event.startsAt = new Date('2026-10-22T18:00:00.000Z');
+    event.endsAt = new Date('2026-10-22T19:00:00.000Z');
+  }
+  const q = '?start=2026-10-01T07:00:00.000Z&end=2026-11-01T07:00:00.000Z';
+  const result = async (path, session) => (await (await f.request(path + q, session)).json()).events.map(e => e.visibility);
+  assert.deepEqual(await result('/api/community/events'), ['public']);
+  assert.deepEqual(await result('/api/workspace/events', cookie), ['public', 'members']);
+  assert.equal((await f.request('/api/community/events' + q + '&past=true')).status, 400);
+  assert.equal((await f.request('/api/community/events?start=2026-10-01T07:00:00.000Z&end=2026-12-01T08:00:00.000Z')).status, 400);
 });
 test('RSVP does not count attendance; meeting link requires Going; only organizer can confirm after event ends; stale writes fail', async t => {
   const f = await fixture(t), member = await f.login('member@example.com'), organizer = await f.login('organizer@example.com');

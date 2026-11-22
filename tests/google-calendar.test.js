@@ -93,7 +93,8 @@ test('organizer agenda reads only the linked app calendar and excludes private G
     request = new URL(url);
     return Response.json({ nextPageToken: 'next', items: [
       { summary: 'Team time', start: { date: '2026-11-23' }, end: { date: '2026-11-24' }, htmlLink: 'https://calendar.google.com/calendar/event?eid=test', description: 'private', attendees: [{ email: 'private@example.com' }] },
-      { summary: 'Another event', htmlLink: 'https://other.example.com/event' }
+      { summary: 'Another event', htmlLink: 'https://other.example.com/event' },
+      { summary: 'Synced copy', extendedProperties: { private: { swsEventId: 'linked' } } }
     ] });
   } });
   const start = new Date('2026-11-01T07:00:00.000Z'), end = new Date('2026-12-01T08:00:00.000Z');
@@ -108,5 +109,6 @@ test('organizer agenda reads only the linked app calendar and excludes private G
   assert.equal(request.searchParams.get('timeMin'), start.toISOString());
   assert.deepEqual(result.events[0], { title: 'Team time', start: '2026-11-23', end: '2026-11-24', url: 'https://calendar.google.com/calendar/event?eid=test' });
   assert.equal(result.events[1].url, undefined);
+  assert.equal(result.events.length, 2);
   assert.equal(result.next, 'next');
 });
