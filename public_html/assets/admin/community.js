@@ -36,8 +36,8 @@
   const managing = () => me?.permissions.includes('events:manage');
   const staff = () => me && (me.relationship !== null || me.roles.includes('admin'));
   const when = e => new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZone: e.timezone }).format(new Date(e.startsAt)) + ' – ' + new Intl.DateTimeFormat(undefined, { timeStyle: 'short', timeZone: e.timezone }).format(new Date(e.endsAt)) + ' (' + e.timezone + ')';
-  function render(event) {
-    const card = el('article', '', list); card.className = 'detail-card';
+  function render(event, parent) {
+    const card = el('article', '', parent); card.className = 'detail-card';
     const title = el('h2', '', card), link = el('a', event.title, title); link.href = '/events/' + event.id;
     el('p', when(event), card); el('p', event.description, card).className = 'request-text';
     el('p', event.status === 'cancelled' ? 'Cancelled' : event.visibility === 'staff' ? 'Employees and contractors' : event.visibility === 'members' ? 'Community members' : 'Public event', card);
@@ -79,7 +79,19 @@
     let d;
     if (detailId) d = { events: [(await request(prefix() + '/' + detailId)).event], next: null };
     else { const q = new URLSearchParams({ past: String(document.getElementById('event-period').value === 'past') }); if (cursor) q.set('after', cursor); d = await request(prefix() + '?' + q); }
-    if (!cursor || detailId) list.replaceChildren(); d.events.forEach(render); next = d.next; document.getElementById('events-next').hidden = !next;
+    if (!cursor || detailId) list.replaceChildren();
+    const dateLabel = new Intl.DateTimeFormat(undefined, { dateStyle: 'full' });
+    for (const event of d.events) {
+      if (detailId) { render(event, list); continue; }
+      const day = dateLabel.format(new Date(event.startsAt));
+      let group = list.lastElementChild;
+      if (group?.dataset.day !== day) {
+        group = el('section', '', list); group.dataset.day = day;
+        el('h3', day, group); el('div', '', group).className = 'detail-grid';
+      }
+      render(event, group.lastElementChild);
+    }
+    next = d.next; document.getElementById('events-next').hidden = !next;
     if (!list.childElementCount) el('p', 'No events to show yet.', list);
   }
   function localDate(value) { const d = new Date(value); return new Date(+d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16); }
@@ -120,6 +132,33 @@
   document.getElementById('events-next').addEventListener('click', () => action(() => load(next)));
   document.getElementById('roster-next').addEventListener('click', () => action(() => roster(rosterEvent, rosterNext)));
   document.getElementById('roster-close').addEventListener('click', () => { document.getElementById('event-roster').hidden = true; });
+  const agenda = document.getElementById('google-agenda'), agendaMonth = document.getElementById('google-agenda-month');
+  const agendaList = document.getElementById('google-agenda-list'), agendaStatus = document.getElementById('google-agenda-status'), agendaMore = document.getElementById('google-agenda-more');
+  let agendaQuery, agendaNext;
+  agendaMonth.value = localDate(new Date()).slice(0, 7);
+  async function loadGoogleAgenda(more = false) {
+    const match = /^(\d{4})-(0[1-9]|1[0-2])$/.exec(agendaMonth.value);
+    if (!more && (!match || Number(match[1]) < 1000 || Number(match[1]) > 9998)) throw Error('Choose a calendar month.');
+    const query = more ? new URLSearchParams(agendaQuery) : new URLSearchParams({
+      start: new Date(Number(match[1]), Number(match[2]) - 1, 1).toISOString(),
+      end: new Date(Number(match[1]), Number(match[2]), 1).toISOString()
+    });
+    if (more) query.set('page', agendaNext);
+    const data = await request('/api/workspace/google-calendar/agenda?' + query);
+    if (!more) { agendaQuery = query; agendaList.replaceChildren(); }
+    const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'full', timeStyle: 'short' });
+    for (const event of data.events) {
+      const row = el('li', '', agendaList), start = new Date(event.start);
+      const label = /^\d{4}-\d{2}-\d{2}$/.test(event.start) ? event.start + ' · All day' : Number.isFinite(+start) ? date.format(start) : 'Time unavailable';
+      if (event.url) { const link = el('a', event.title, row); link.href = event.url; link.target = '_blank'; link.rel = 'noopener noreferrer'; }
+      else el('span', event.title, row);
+      row.append(document.createTextNode(' — ' + label));
+    }
+    agendaNext = data.next; agendaMore.hidden = !agendaNext;
+    agendaStatus.textContent = agendaList.childElementCount ? agendaList.childElementCount + ' Google events shown.' : 'No Google events this month.';
+  }
+  document.getElementById('google-agenda-load').addEventListener('click', () => action(() => loadGoogleAgenda()));
+  agendaMore.addEventListener('click', () => action(() => loadGoogleAgenda(true)));
   async function googleStatus() {
     if (!managing()) return;
     google = await request('/api/workspace/google-calendar');
@@ -128,6 +167,8 @@
     document.getElementById('google-connect').textContent = google.connected ? 'Reconnect Google Calendar' : 'Connect Google Calendar';
     document.getElementById('google-create-calendar').hidden = !google.connected || google.calendarReady || google.calendarCreationUnknown;
     document.getElementById('google-disconnect').hidden = !google.connected;
+    agenda.hidden = !google.calendarReady;
+    if (agenda.hidden) { agendaList.replaceChildren(); agendaStatus.textContent = ''; agendaMore.hidden = true; }
   }
   document.getElementById('google-connect').addEventListener('click', () => action(async () => { const d = await request('/api/workspace/google-calendar/connect', 'POST', {}), u = new URL(d.url); if (u.origin !== 'https://accounts.google.com') throw Error('Invalid Google connection address.'); location.assign(u.href); }));
   document.getElementById('google-create-calendar').addEventListener('click', () => action(async () => { await request('/api/workspace/google-calendar/calendar', 'POST', {}); await googleStatus(); await load(); notify('Your SWS Google calendar is ready. Link an event using its Google Calendar button.'); }));

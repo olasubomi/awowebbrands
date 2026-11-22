@@ -91,3 +91,11 @@ A failed Google callback now shows a specific reason and a `SWS-GOOGLE` support 
 - `GOOGLE_UNAVAILABLE`: use the reference and log stage to distinguish provider/network failures from state or connection storage failures.
 
 These classifications do not prove the cause of earlier generic failures; a fresh attempt is required to capture it. Production remains disabled until live OAuth, Calendar creation, and Meet synchronization are verified.
+
+## Website agendas
+
+The Events page groups SWS events by day using the viewer’s local time zone. Public and signed-in listings retain their existing audience, RSVP and attendance rules.
+
+Organizers with a connected SWS calendar can select a month and choose **Show Google calendar**. This read-only agenda lists events from the organizer’s linked SWS Google calendar, including Google-only events and occurrences of recurring Google events. It does not import events into SWS. It uses the existing app-created calendar permission, and returns only titles, dates and Google event links to the connected organizer.
+
+The agenda endpoint is `GET /api/workspace/google-calendar/agenda?start=<ISO UTC>&end=<ISO UTC>`, with optional `page` from the previous response. The server limits the date range to 32 days and selects the calendar from the organizer’s private connection.

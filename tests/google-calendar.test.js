@@ -85,3 +85,28 @@ test('callback errors identify profile and database stages; unexpected exception
   const database = fixture(); database.store.consumeState = async () => { throw Error('private database credentials'); };
   await assert.rejects(database.connect(), e => { assert.equal(e.code, 'GOOGLE_UNAVAILABLE'); assert.equal(e.stage, 'state'); assert.ok(!JSON.stringify(e).includes('credentials')); return true; });
 });
+
+test('organizer agenda reads only the linked app calendar and excludes private Google fields', async () => {
+  let request;
+  const f = fixture({ request(url, options) {
+    if (options.method !== 'GET' || !url.includes('/events?')) return;
+    request = new URL(url);
+    return Response.json({ nextPageToken: 'next', items: [
+      { summary: 'Team time', start: { date: '2026-11-23' }, end: { date: '2026-11-24' }, htmlLink: 'https://calendar.google.com/calendar/event?eid=test', description: 'private', attendees: [{ email: 'private@example.com' }] },
+      { summary: 'Another event', htmlLink: 'https://other.example.com/event' }
+    ] });
+  } });
+  const start = new Date('2026-11-01T07:00:00.000Z'), end = new Date('2026-12-01T08:00:00.000Z');
+  await f.connect();
+  await assert.rejects(f.service.agenda('u', start, end), { code: 'GOOGLE_CALENDAR_REQUIRED' });
+  await assert.rejects(f.service.agenda('other', start, end), { code: 'GOOGLE_RECONNECT' });
+  await f.service.createCalendar('u');
+  const result = await f.service.agenda('u', start, end, 'page');
+  assert.equal(request.pathname, '/calendar/v3/calendars/sws-calendar/events');
+  assert.equal(request.searchParams.get('singleEvents'), 'true');
+  assert.equal(request.searchParams.get('pageToken'), 'page');
+  assert.equal(request.searchParams.get('timeMin'), start.toISOString());
+  assert.deepEqual(result.events[0], { title: 'Team time', start: '2026-11-23', end: '2026-11-24', url: 'https://calendar.google.com/calendar/event?eid=test' });
+  assert.equal(result.events[1].url, undefined);
+  assert.equal(result.next, 'next');
+});
