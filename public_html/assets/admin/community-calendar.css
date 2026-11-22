@@ -1,0 +1,6 @@
+.community-calendar-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;margin:1rem 0}
+.community-calendar-grid>strong{text-align:center}
+.community-calendar-day{min-height:5rem;padding:.35rem;border:1px solid var(--line);border-radius:.3rem;overflow-wrap:anywhere}
+.community-calendar-day a,.community-calendar-day span{display:block;font-size:.85rem;margin-top:.25rem}
+.community-calendar-agenda{display:none}
+@media(max-width:700px){.community-calendar-grid{display:none}.community-calendar-agenda{display:block;padding-left:1.25rem}}
