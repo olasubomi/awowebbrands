@@ -75,17 +75,27 @@ function createApp(options = {}) {
     next();
   };
   app.use('/intake-assets', express.static(path.join(web, 'assets'), { maxAge: 0 }));
+  const blogEnabled = env.VERCEL_ENV === 'preview' || options.enableBlogPreview === true;
+  const { blogIndex, blogDetail } = require('./lib/blog-pages');
   const publicNavigation = html => html.replace('<!--member-menu-->',
-    (navigation.community ? '<a href="/events">Events</a>' : '') + (navigation.signIn ? '<a href="/login">Sign in</a>' : ''))
+    (blogEnabled ? '<a href="/blog">Blog</a>' : '') + (navigation.community ? '<a href="/events">Events</a>' : '') + (navigation.signIn ? '<a href="/login">Sign in</a>' : ''))
     .replace('<!--member-footer-->', (navigation.community ? '<a href="/events">Community events</a>' : '') +
       (navigation.signIn ? '<a href="/login">Member &amp; staff sign-in</a>' : ''));
   const homepage = publicNavigation(readFileSync(path.join(__dirname, 'public_html/index.html'), 'utf8'));
   app.get(['/', '/index.html'], (req, res) => res.set('Cache-Control', 'no-cache').send(homepage));
   app.get(['/services', '/services/'], pageHeaders, (req, res) => res.send(publicNavigation(catalogPage())));
   app.get('/services/:serviceId', pageHeaders, (req, res) => {
-    const html = servicePage(req.params.serviceId);
+    const html = servicePage(req.params.serviceId, blogEnabled);
     return html ? res.send(publicNavigation(html)) : res.status(404).send(publicNavigation(notFoundPage()));
   });
+  if (blogEnabled) {
+    app.get('/blog', pageHeaders, (_req, res) => res.set('X-Robots-Tag', 'noindex').send(publicNavigation(blogIndex())));
+    app.get(['/blog/:slug', '/resources/:slug'], pageHeaders, (req, res) => {
+      const html = blogDetail(req.path);
+      res.set('X-Robots-Tag', 'noindex');
+      return html ? res.send(publicNavigation(html)) : res.status(404).send(publicNavigation(notFoundPage()));
+    });
+  }
   app.get(['/about', '/about/'], pageHeaders, (req, res) => res.send(publicNavigation(aboutPage())));
   // Verified earlier About-page URL, preserving query parameters for old bookmarks.
   app.get(['/about-us.html', '/about-us', '/about-us/'], (req, res) => {
