@@ -31,6 +31,7 @@ The homepage links to the catalog and consultation page. `/awo_form/` remains a 
 | `service-intake/` | Responsive plain JavaScript frontend |
 | `docs/intake-api.md` | API contract and Postman instructions |
 | `docs/mongodb-setup.md` | Atlas/Vercel setup and stored schema |
+| `docs/github-actions-reference.md` | Shared CI/CD and automation engineering reference |
 | `tests/` | HTTP, validation, schema and simulated persistence/delivery tests |
 
 ## Email configuration
