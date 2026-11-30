@@ -5,28 +5,31 @@ const { randomBytes } = require('node:crypto');
 const { createApp } = require('../app');
 const { createStaffAccess } = require('../lib/staff-access');
 const { buildFixture } = require('./helpers/auth-fixture');
-async function fixture(t) {
-  const members = new Map(), origin = 'http://localhost:4000';
+async function fixture(t, publicAccounts = false) {
+  const members = new Map(), preferences = new Map(), origin = 'http://localhost:4000';
   const store = {
     async adminLimit() { return { allowed: true }; },
+    async getTrainingInterest(id) { return preferences.get(id) ?? false; },
+    async setTrainingInterest(id, value) { preferences.set(id, value); },
     async getStaff(email) { return members.get(email) || null; },
     async listStaff() { return { members: [...members.values()], next: null }; },
-    async inviteStaff(email, roles, actor, relationship = 'employee') { if (members.has(email)) return null; const m = { email, roles, relationship, status: 'invited', version: 0, invitationExpiresAt: new Date(Date.now() + 86400000) }; members.set(email, m); return m; },
+    async inviteStaff(email, roles, actor, relationship = 'employee') { if (members.has(email)) return null; const m = { email, roles, relationship, status: 'invited', version: 0, createdAt: new Date(), invitationExpiresAt: new Date(Date.now() + 86400000) }; members.set(email, m); return m; },
     async activateStaff(email) { const m = members.get(email); if (!m || m.status === 'suspended' || new Date(m.invitationExpiresAt) <= new Date()) return null; if (m.status === 'invited') { m.status = 'active'; m.version++; } return m; },
     async updateStaff(email, roles, status, version, actor, relationship = 'employee') { const m = members.get(email); if (!m || m.version !== version) return null; Object.assign(m, { roles, relationship, status, version: version + 1, sessionValidAfter: new Date() }); return m; }
   };
   const config = { origin, secret: randomBytes(32).toString('hex'), emails: new Set(['admin@example.com']), prefix: 'staff_test_' };
-  const access = createStaffAccess(config, store, true); config.allowEmail = email => access.allowed(email);
+  const access = createStaffAccess(config, store, true); config.allowEmail = async email => await access.allowed(email) || (publicAccounts && !await access.member(email));
   const f = await buildFixture(config);
-  const env = { SWS_ADMIN_ENABLED: 'true', SWS_STAFF_ENABLED: 'true', SWS_AUTH_ORIGIN: origin, SWS_AUTH_SECRET: config.secret, SWS_ADMIN_EMAILS: 'admin@example.com', SWS_PRODUCT_MANAGER_EMAILS: 'admin@example.com' };
+  const env = { ...(publicAccounts ? { VERCEL_ENV: 'preview', SWS_PUBLIC_ACCOUNTS_ENABLED: 'true', SWS_SCHEDULING_ENABLED: 'true' } : {}), SWS_ADMIN_ENABLED: 'true', SWS_STAFF_ENABLED: 'true', SWS_AUTH_ORIGIN: origin, SWS_AUTH_SECRET: config.secret, SWS_ADMIN_EMAILS: 'admin@example.com', SWS_PRODUCT_MANAGER_EMAILS: 'admin@example.com' };
   const app = createApp({ env, store, authRuntime: f.runtime, enablePhoneVerification: false });
   const listener = app.listen(0, '127.0.0.1'); await new Promise(r => listener.once('listening', r)); t.after(() => new Promise(r => listener.close(r)));
   const request = (path, cookie, method = 'GET', body, requestOrigin = origin) => fetch(`http://127.0.0.1:${listener.address().port}` + path, { method, redirect: 'manual', headers: { Cookie: cookie || '', ...(method === 'GET' ? {} : { Origin: requestOrigin, 'Content-Type': 'application/json' }) }, ...(body ? { body: JSON.stringify(body) } : {}) });
-  async function login(email) {
+  async function login(email, next, expected) {
     const count = f.sent.length;
     assert.equal((await request('/api/admin-auth/request-code', '', 'POST', { email })).status, 200);
     assert.equal(f.sent.length, count + 1);
-    const r = await request('/api/admin-auth/verify-code', '', 'POST', { email, code: f.sent.at(-1).code }); assert.equal(r.status, 200);
+    const r = await request('/api/admin-auth/verify-code', '', 'POST', { email, code: f.sent.at(-1).code, next }); assert.equal(r.status, 200);
+    if (expected) assert.equal((await r.json()).next, expected);
     return r.headers.getSetCookie().map(c => c.split(';')[0]).join('; ');
   }
   return { ...f, request, login, members };
@@ -88,4 +91,33 @@ test('legacy Employee role retains workspace access without inventing a Develope
   const access = createStaffAccess({ emails: new Set() }, { getStaff: async () => record }, true);
   const member = await access.current(record.email);
   assert.equal(member.relationship, 'employee'); assert.deepEqual(member.roles, ['product-manager']); assert.ok(member.permissions.includes('workspace:read')); assert.deepEqual(record.roles, ['employee', 'product-manager']);
+});
+
+test('public preview accounts share OTP and profile without inheriting staff grants or another profile', async t => {
+  const s = await fixture(t, true);
+  const signedOut = await s.request('/workspace/profile');
+  assert.equal(signedOut.headers.get('location'), '/login?next=%2Fworkspace%2Fprofile');
+  assert.equal((await s.request('/api/workspace/profile')).status, 401);
+  const first = await s.login('one@example.com', '/workspace/profile', '/workspace/profile');
+  const second = await s.login('two@example.com', '//not-sws.example', '/workspace');
+  assert.match(await (await s.request('/workspace/profile', first)).text(), /Software Training/);
+  assert.deepEqual((await (await s.request('/api/workspace/me', first)).json()).permissions, ['workspace:read']);
+  for (const path of ['/api/admin/team', '/api/workspace/jira/tasks', '/workspace/scheduling', '/workspace/events']) {
+    assert.equal((await s.request(path, first)).status, 403);
+  }
+  assert.equal((await s.request('/api/workspace/profile', first, 'PATCH', { trainingInterest: true, userId: 'two' })).status, 400);
+  assert.equal((await s.request('/api/workspace/profile', first, 'PATCH', { trainingInterest: true })).status, 200);
+  assert.equal((await (await s.request('/api/workspace/profile', second)).json()).trainingInterest, false);
+  assert.equal((await (await s.request('/api/workspace/profile', await s.login('one@example.com'))).json()).trainingInterest, true);
+  assert.equal(s.members.size, 0);
+  const admin = await s.login('admin@example.com');
+  await s.request('/api/admin/team', admin, 'POST', { email: 'one@example.com', relationship: 'employee', roles: ['developer'] });
+  const staff = await s.login('one@example.com');
+  assert.ok((await (await s.request('/api/workspace/me', staff)).json()).permissions.includes('work:read'));
+  assert.equal((await s.request('/api/workspace/me', first)).status, 403);
+  await s.request('/api/admin/team/one%40example.com', admin, 'PATCH', { relationship: 'employee', roles: ['developer'], status: 'suspended', version: 1 });
+  assert.equal((await s.request('/api/workspace/profile', staff)).status, 403);
+  const before = s.sent.length;
+  await s.request('/api/admin-auth/request-code', '', 'POST', { email: 'one@example.com' });
+  assert.equal(s.sent.length, before);
 });
