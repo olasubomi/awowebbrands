@@ -50,7 +50,7 @@ test('signed-in members organize own polls; other organizers cannot read or deci
   assert.equal((await f.request(path, admin)).status, 200);
   assert.equal((await (await f.request('/api/workspace/scheduling', bob)).json()).polls.length, 0);
   assert.equal((await f.request('/api/admin/team', alice)).status, 403);
-  const profile = await f.request('/workspace/profile', alice); assert.equal(profile.status, 200); assert.match(await profile.text(), /My profile/);
+  const profile = await f.request('/workspace/profile', alice); assert.equal(profile.status, 200); assert.match(await profile.text(), /My Profile/);
   const page = await f.request('/workspace', alice); assert.match(await page.text(), /Create and manage meeting polls/);
   const me = await (await f.request('/api/workspace/me', alice)).json(); assert.ok(me.permissions.includes('scheduling:manage:own')); assert.ok(!me.permissions.includes('scheduling:privacy'));
   assert.equal((await f.request('/api/workspace/scheduling', alice, 'POST', input(), 'https://evil.example')).status, 403);

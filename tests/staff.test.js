@@ -6,9 +6,11 @@ const { createApp } = require('../app');
 const { createStaffAccess } = require('../lib/staff-access');
 const { buildFixture } = require('./helpers/auth-fixture');
 async function fixture(t, publicAccounts = false) {
-  const members = new Map(), preferences = new Map(), origin = 'http://localhost:4000';
+  const members = new Map(), preferences = new Map(), profiles = new Map(), origin = 'http://localhost:4000';
   const store = {
     async adminLimit() { return { allowed: true }; },
+    async getProfessionalProfile(id) { return profiles.get(id) || {}; },
+    async setProfessionalProfile(id, patch) { profiles.set(id, { ...profiles.get(id), ...patch }); },
     async getTrainingInterest(id) { return preferences.get(id) ?? false; },
     async setTrainingInterest(id, value) { preferences.set(id, value); },
     async getStaff(email) { return members.get(email) || null; },
@@ -100,7 +102,12 @@ test('public preview accounts share OTP and profile without inheriting staff gra
   assert.equal((await s.request('/api/workspace/profile')).status, 401);
   const first = await s.login('one@example.com', '/workspace/profile', '/workspace/profile');
   const second = await s.login('two@example.com', '//not-sws.example', '/workspace');
-  assert.match(await (await s.request('/workspace/profile', first)).text(), /Software Training/);
+  const page = await (await s.request('/workspace/profile', first)).text();
+  assert.match(page, /My Profile/);
+  assert.doesNotMatch(page, /Software Training|Express Interest|trainingInterest|jira-work/i);
+  const dashboard = await (await s.request('/workspace', first)).text();
+  assert.match(dashboard, /Professional summary/);
+  assert.doesNotMatch(dashboard, /trainingInterest|jira-work|workspace\/scheduling|admin\/team|workspace\/events/);
   assert.deepEqual((await (await s.request('/api/workspace/me', first)).json()).permissions, ['workspace:read']);
   for (const path of ['/api/admin/team', '/api/workspace/jira/tasks', '/workspace/scheduling', '/workspace/events']) {
     assert.equal((await s.request(path, first)).status, 403);
@@ -117,7 +124,68 @@ test('public preview accounts share OTP and profile without inheriting staff gra
   assert.equal((await s.request('/api/workspace/me', first)).status, 403);
   await s.request('/api/admin/team/one%40example.com', admin, 'PATCH', { relationship: 'employee', roles: ['developer'], status: 'suspended', version: 1 });
   assert.equal((await s.request('/api/workspace/profile', staff)).status, 403);
+  assert.equal((await s.request('/api/workspace/professional-profile', staff)).status, 403);
+  assert.equal((await s.request('/api/workspace/professional-profile', staff, 'PATCH', { skills: 'JS' })).status, 403);
+  assert.equal((await s.request('/workspace/profile', staff)).status, 403);
   const before = s.sent.length;
   await s.request('/api/admin-auth/request-code', '', 'POST', { email: 'one@example.com' });
   assert.equal(s.sent.length, before);
+});
+
+test('profile patches persist across OTP sessions, isolate accounts and preserve legacy preferences', async t => {
+  const s = await fixture(t, true);
+  const url = '/api/workspace/professional-profile';
+  const read = async cookie => (await s.request(url, cookie)).json();
+  assert.equal((await s.request(url)).status, 401);
+  const first = await s.login('first@example.com'), second = await s.login('second@example.com');
+  await s.request('/api/workspace/profile', first, 'PATCH', { trainingInterest: true });
+  const patch = async body => s.request(url, first, 'PATCH', body);
+  assert.deepEqual(await (await patch({ occupation: '  Engineer ', education: 'BSc' })).json(),
+    { occupation: 'Engineer', education: 'BSc' });
+  const goals = '界'.repeat(2000);
+  assert.equal((await patch({ careerGoals: goals })).status, 200);
+  assert.equal((await patch({ timezone: 'Europe/London', autoScheduling: false })).status, 200);
+  assert.equal((await patch({ education: '' })).status, 200);
+  const fresh = await s.login('first@example.com');
+  assert.deepEqual(await read(fresh), { occupation: 'Engineer', education: '', careerGoals: goals,
+    timezone: 'Europe/London', autoScheduling: false });
+  assert.equal((await (await s.request('/api/workspace/profile', fresh)).json()).trainingInterest, true);
+  assert.deepEqual(await read(second), {});
+  assert.equal((await s.request(url, second, 'PATCH', { skills: 'Go' })).status, 200);
+  assert.deepEqual(await read(second), { skills: 'Go' });
+  assert.equal((await read(fresh)).skills, undefined);
+});
+
+test('invalid profile writes cannot alter saved fields, grant staff access or select an owner', async t => {
+  const s = await fixture(t, true), cookie = await s.login('owner@example.com');
+  const url = '/api/workspace/professional-profile';
+  for (const body of [{}, [], { roles: ['admin'] }, { userId: 'another', skills: 'JS' },
+    { 'skills.level': 'beginner' }, { skills: ['JS'] }, { skills: null }, { skills: 'x'.repeat(301) },
+    { occupation: 'Writer', careerGoals: 'x'.repeat(2001) }, { autoScheduling: 'true' },
+    { timezone: 'Mars' }, { portfolio: 'javascript:alert(1)' }, { trainingInterest: true }]) {
+    assert.equal((await s.request(url, cookie, 'PATCH', body)).status, 400);
+  }
+  assert.equal((await s.request(url, cookie, 'PATCH', { skills: 'SQL' }, 'https://other.example')).status, 403);
+  assert.deepEqual(await (await s.request(url, cookie)).json(), {});
+  assert.equal(s.members.size, 0);
+});
+
+test('Preview honors existing invitations and blocks expired invitations without public fallback', async t => {
+  const s = await fixture(t, true), admin = await s.login('admin@example.com');
+  for (const email of ['invite@example.com', 'expired@example.com']) {
+    const response = await s.request('/api/admin/team', admin, 'POST',
+      { email, roles: ['developer'], relationship: 'contractor' });
+    assert.equal(response.status, 201);
+  }
+  s.members.get('expired@example.com').invitationExpiresAt = new Date(0);
+  const before = s.sent.length;
+  await s.request('/api/admin-auth/request-code', '', 'POST', { email: 'expired@example.com' });
+  assert.equal(s.sent.length, before);
+  const cookie = await s.login('invite@example.com');
+  assert.equal(s.members.get('invite@example.com').status, 'active');
+  assert.match(await (await s.request('/workspace', cookie)).text(), /jira-work/);
+  assert.doesNotMatch(await (await s.request('/workspace/profile', cookie)).text(), /jira-work/);
+  assert.equal((await s.request('/api/workspace/professional-profile', cookie, 'PATCH', { occupation: 'Admin' })).status, 200);
+  assert.deepEqual((await (await s.request('/api/workspace/me', cookie)).json()).roles, ['developer']);
+  assert.equal((await s.request('/admin/team', cookie)).status, 403);
 });

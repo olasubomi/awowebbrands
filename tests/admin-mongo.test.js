@@ -76,6 +76,15 @@ test('MongoDB adapter signs in and atomically consumes codes; inquiry updates pr
   assert.equal((await community.milestones('member', new Date('2026-11-02T08:00:00Z'))).total, 0);
   const other = createMongoStore(env);
   t.after(async () => { await store.close(); await other.close(); });
+  const userId = (await runtime.session({ headers: { ...req.headers, cookie } })).user.id;
+  await store.setTrainingInterest(userId, true);
+  await Promise.all([
+    store.setProfessionalProfile(userId, { occupation: 'Teacher' }),
+    other.setProfessionalProfile(userId, { skills: 'SQL' })
+  ]);
+  assert.deepEqual(await other.getProfessionalProfile(userId), { occupation: 'Teacher', skills: 'SQL' });
+  assert.equal(await other.getTrainingInterest(userId), true);
+  assert.deepEqual(await other.getProfessionalProfile('other-account'), {});
   const a = await store.adminLimit('same-address', 1, 600, Date.now());
   const b = await other.adminLimit('same-address', 1, 600, Date.now());
   assert.equal(a.allowed, true); assert.equal(b.allowed, false);

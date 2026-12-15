@@ -1,26 +1,72 @@
 'use strict';
 (() => {
-  const form = document.getElementById('professional-profile');
-  if (!form) return;
-  const fields = Array.from(form.querySelectorAll('[name]'));
-  const button = form.querySelector('button');
-  const status = document.getElementById('profile-status');
   const url = '/api/workspace/professional-profile';
-  const disable = value => { fields.forEach(field => { field.disabled = value; }); button.disabled = value; };
-  const apply = data => fields.forEach(field => { field.value = typeof data[field.name] === 'string' ? data[field.name] : ''; });
-  async function read(response) {
-    if (!response.ok) throw Error('Could not save or load your profile. Please try again.');
-    return response.json();
+  const load = document.getElementById('profile-load');
+
+  function bind(section, saved) {
+    const edit = section.querySelector('button');
+    const form = section.querySelector('form');
+    const view = section.querySelector('dl');
+    const cancel = form.querySelector('[type=button]');
+    const status = section.querySelector('[role=status]');
+    const fields = [...form.querySelectorAll('[name]')];
+    const value = field => field.type === 'checkbox' ? field.checked : field.value;
+
+    function show(message) {
+      for (const field of fields) {
+        const data = saved[field.name];
+        const output = view.querySelector('[data-value="' + field.name + '"]');
+        if (field.type === 'checkbox') {
+          field.checked = data === true;
+          output.textContent = field.checked ? 'Allowed' : 'Off';
+        } else {
+          field.value = data || '';
+          output.textContent = data || 'Not set';
+        }
+      }
+      form.hidden = true;
+      edit.hidden = view.hidden = false;
+      status.textContent = message;
+      if (message) edit.focus();
+    }
+
+    show('');
+    edit.disabled = false;
+    edit.onclick = () => {
+      status.textContent = '';
+      edit.hidden = view.hidden = true;
+      form.hidden = false;
+      fields[0].focus();
+    };
+    cancel.onclick = () => show('Changes cancelled.');
+    form.onsubmit = async event => {
+      event.preventDefault();
+      const body = Object.fromEntries(fields.map(field => [field.name, value(field)]));
+      for (const control of form.elements) control.disabled = true;
+      status.textContent = 'Saving…';
+      try {
+        const response = await fetch(url, {
+          method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+        });
+        if (!response.ok) {
+          status.textContent = response.status === 400 ? (await response.json()).message :
+            'Could not save. Check your sign-in and try again.';
+          return;
+        }
+        Object.assign(saved, await response.json());
+        show('Changes saved.');
+      } catch {
+        status.textContent = 'Could not confirm the save. Please try again.';
+      } finally {
+        for (const control of form.elements) control.disabled = false;
+      }
+    };
   }
-  form.addEventListener('submit', async event => {
-    event.preventDefault();
-    const body = Object.fromEntries(fields.map(field => [field.name, field.value]));
-    disable(true);
-    try {
-      apply(await read(await fetch(url, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })));
-      status.textContent = 'Profile saved.';
-    } catch (error) { status.textContent = error.message; } finally { disable(false); }
-  });
-  fetch(url, { cache: 'no-store' }).then(read).then(data => { apply(data); disable(false); })
-    .catch(() => { status.textContent = 'Could not load your profile. Refresh this page to try again.'; });
+
+  fetch(url, { cache: 'no-store' }).then(async response => {
+    if (!response.ok) throw Error();
+    const saved = await response.json();
+    document.querySelectorAll('[data-profile]').forEach(section => bind(section, saved));
+    load.textContent = '';
+  }).catch(() => { load.textContent = 'Could not load your profile. Refresh to try again.'; });
 })();
