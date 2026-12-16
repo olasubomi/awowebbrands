@@ -142,3 +142,19 @@ test('Google consent route requires organizer, exact Origin, and server-derived 
   assert.equal(failed.searchParams.get('reason'), 'GOOGLE_UNAVAILABLE'); assert.ok(!failed.href.includes('private'));
 
 });
+
+test('only authorized organizers may schedule recurrence and refresh their own calendar', async t => {
+  const f = await fixture(t);
+  const organizer = await f.login('organizer@example.com'), member = await f.login('member@example.com');
+  const path = '/api/workspace/events';
+  const rule = { frequency: 'weekly', interval: 2 };
+  assert.equal((await f.request(path, member, 'POST', input({ recurrence: rule }))).status, 403);
+  assert.equal((await f.request('/api/workspace/google-calendar/refresh', member, 'POST', {})).status, 403);
+  assert.equal((await f.request(path, organizer, 'POST', input({ recurrence: { ...rule, interval: -1 } }))).status, 400);
+  const created = await f.request(path, organizer, 'POST', input({ recurrence: rule }));
+  assert.equal(created.status, 201);
+  const { event } = await created.json();
+  assert.deepEqual(event.recurrence, rule);
+  assert.equal((await f.request(path + '/' + event.id, organizer, 'PATCH', input({ version: 0, recurrence: rule }))).status, 400);
+  assert.equal((await f.request(path + '/' + event.id, organizer, 'PATCH', input({ version: 0, scope: 'unknown' }))).status, 400);
+});

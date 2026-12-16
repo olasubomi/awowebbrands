@@ -112,3 +112,37 @@ test('organizer agenda reads only the linked app calendar and excludes private G
   assert.equal(result.events.length, 2);
   assert.equal(result.next, 'next');
 });
+
+test('refresh uses the connected calendar and imported occurrences patch only their original Google instance', async () => {
+  const f = fixture({ request: url => url.includes('/events?') ? Response.json({ items: [] }) : null });
+  await f.connect();
+  await f.service.createCalendar('u');
+  let args;
+  await f.service.refresh('u', { refreshGoogle(...values) { args = values; } }, 'series', ['public']);
+  assert.deepEqual(args.slice(1), ['u', 'sws-calendar', 'series', ['public']]);
+  const eventId = 'series_20300101T100000Z';
+  f.event.googleCalendar = { eventId, masterId: 'series', calendarId: 'sws-calendar', ownerId: 'u', etag: 'v1' };
+  f.remote.set(eventId, { id: eventId, recurringEventId: 'series', etag: 'v2' });
+  await assert.rejects(f.service.sync('u', f.data, f.event._id, 0, false), { code: 'GOOGLE_EVENT_CHANGED' });
+  f.event.googleCalendar.etag = 'v2';
+  await f.service.sync('u', f.data, f.event._id, 0, false);
+  const write = f.calls.find(c => c.method === 'PATCH');
+  assert.ok(write.url.includes('/events/' + eventId + '?'));
+  assert.equal(write.headers['If-Match'], 'v2');
+  assert.equal(JSON.parse(write.body).description, undefined);
+  assert.equal(f.remote.size, 1);
+});
+
+test('new weekly SWS series exports a Google rule with inclusive local end and refuses a second publication', async () => {
+  const f = fixture();
+  await f.connect();
+  await f.service.createCalendar('u');
+  f.event.recurrence = { frequency: 'weekly', interval: 2, weekdays: [1, 3], until: '2030-04-01' };
+  f.event.seriesId = f.event._id;
+  f.data.publishable = async event => !event.googleCalendar;
+  await f.service.sync('u', f.data, f.event._id, 0, false, true);
+  const body = JSON.parse(f.calls.find(c => c.url.includes('/events?')).body);
+  assert.deepEqual(body.recurrence, ['RRULE:FREQ=WEEKLY;INTERVAL=2;WKST=MO;BYDAY=MO,WE;UNTIL=20300402T065959Z']);
+  assert.equal(f.event.googleCalendar.nativeMaster, true);
+  await assert.rejects(f.service.sync('u', f.data, f.event._id, 1, false, true), { code: 'GOOGLE_SERIES' });
+});

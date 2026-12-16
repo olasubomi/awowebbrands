@@ -36,7 +36,7 @@ The first release requires a member to RSVP before an attendance row can be mark
 
 Milestones use **organizer-confirmed attendance** and the event start date. Reporting weeks start Monday; months are calendar months. Reporting timezone defaults to `America/Los_Angeles`, with MongoDB `$dateTrunc` handling DST. Event display times use each event's timezone. Cancelling an event or correcting attendance recalculates the totals. These indicators show participation, not engineering quality or employee productivity.
 
-Dates and audience cannot change after an event starts, preserving attendance context. Organizers can correct title/description/link and cancel an event. Events have explicit start/end timestamps; repeating weekly sessions are created as separate occurrences in this release. Automated recurrence, reminders, emails and meeting-provider attendance capture are not implemented.
+Dates and audience cannot change after an event starts, preserving attendance context. Organizers can correct title/description/link and cancel an event. Recurring meetings have separate dated occurrences. See [SWS-38](recurring-events.md) for the Preview API and limits. Reminders, emails and automatic attendance capture are outside this change.
 
 ## Calendar export
 
