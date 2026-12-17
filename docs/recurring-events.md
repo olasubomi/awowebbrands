@@ -33,3 +33,13 @@ Existing event authorization, version checks and same-origin JSON requirements a
 ## Verification
 
 Run `npm test` with a disposable replica set in `SWS_TEST_MONGODB_URI`. With Playwright and Chromium available, run `node --test tests/events-browser.js tests/profile-browser.js`. Google API tests use fixtures. For a live check use a separate Preview organizer and calendar, publish a short series, move and cancel separate dates, refresh twice and check the public calendar, protected links, and per-date RSVPs.
+
+## Shared business calendar in Preview
+
+These Preview safeguards supersede the outbound sync workflow above. Open **Workspace → Events → Calendar settings**. The first ID in the Preview-only comma-separated `SWS_GOOGLE_CALENDAR_IDS` allowlist is the shared business calendar. The second and third are previous and legacy Preview calendars. Select an approved source to compare calendars. Selection is per organizer and Google verifies access. Changing source preserves previously imported dates. It does not move Google events or change production. Refresh the original source to reconcile its changes.
+
+The organizer status API shows the environment, connected email, available IDs, effective ID, name and last successful refresh. The existing calendar POST accepts an approved calendarId. The Preview connection stores selectedCalendar and calendarInfo separately from its original calendarId. No production database access or credential copying is required. Existing Google consent is unchanged. Google may deny access if another OAuth application created a calendar.
+
+An explicitly public, timed recurring meeting still needs organizer approval before first publication in Preview. Default visibility is not public. A Preview publication writes only to the Preview database. Calendar settings and the Google overlay are organizer-only.
+
+Preview refuses all Google event edits, cancellations, Meet creation and real meeting exports. Create a meeting with the **Private test** audience to test with Preview organizers. Its creator can explicitly send one date as a private, transparent Google copy with no guests, description, conference or reminders. Later edits remain local. Remove the copy in Google when finished. Calendar administrators can still see private events. Test records cannot be converted to public events, do not appear in the public calendar or ICS and are excluded from incoming sync.

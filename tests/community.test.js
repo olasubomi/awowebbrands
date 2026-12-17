@@ -158,3 +158,19 @@ test('only authorized organizers may schedule recurrence and refresh their own c
   assert.equal((await f.request(path + '/' + event.id, organizer, 'PATCH', input({ version: 0, recurrence: rule }))).status, 400);
   assert.equal((await f.request(path + '/' + event.id, organizer, 'PATCH', input({ version: 0, scope: 'unknown' }))).status, 400);
 });
+
+test('private test dates are limited to Preview organizers and never exported publicly', async t => {
+  const f = await fixture(t, { env: { VERCEL_ENV: 'preview' } });
+  const org = await f.login('organizer@example.com'), member = await f.login('member@example.com');
+  const path = '/api/workspace/events';
+  const created = await f.request(path, org, 'POST', input({ visibility: 'test' }));
+  assert.equal(created.status, 201);
+  const { event } = await created.json();
+  assert.equal(event.ownTest, true);
+  assert.equal((await f.request(path + '/' + event.id, member)).status, 404);
+  assert.equal((await f.request('/api/community/events/' + event.id)).status, 404);
+  assert.doesNotMatch(await (await f.request('/events/calendar.ics')).text(), /Weekly engineering/);
+  assert.equal((await f.request(path + '/' + event.id, org, 'PATCH', input({ version: 0 }))).status, 400);
+  const prod = await fixture(t, { env: { VERCEL_ENV: 'production' } });
+  assert.equal((await prod.request(path, await prod.login('organizer@example.com'), 'POST', input({ visibility: 'test' }))).status, 403);
+});

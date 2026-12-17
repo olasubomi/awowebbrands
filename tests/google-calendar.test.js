@@ -118,7 +118,7 @@ test('refresh uses the connected calendar and imported occurrences patch only th
   await f.connect();
   await f.service.createCalendar('u');
   let args;
-  await f.service.refresh('u', { refreshGoogle(...values) { args = values; } }, 'series', ['public']);
+  await f.service.refresh('u', { refreshGoogle(...values) { args = values; return { refreshedAt: new Date() }; } }, 'series', ['public']);
   assert.deepEqual(args.slice(1), ['u', 'sws-calendar', 'series', ['public']]);
   const eventId = 'series_20300101T100000Z';
   f.event.googleCalendar = { eventId, masterId: 'series', calendarId: 'sws-calendar', ownerId: 'u', etag: 'v1' };
@@ -145,4 +145,53 @@ test('new weekly SWS series exports a Google rule with inclusive local end and r
   assert.deepEqual(body.recurrence, ['RRULE:FREQ=WEEKLY;INTERVAL=2;WKST=MO;BYDAY=MO,WE;UNTIL=20300402T065959Z']);
   assert.equal(f.event.googleCalendar.nativeMaster, true);
   await assert.rejects(f.service.sync('u', f.data, f.event._id, 1, false, true), { code: 'GOOGLE_SERIES' });
+});
+
+test('Preview selects only approved calendars and blocks every real event write', async () => {
+  const f = fixture({ request(url) {
+    if (url.includes('/events?')) return Response.json({ summary: 'Business', items: [] });
+    if (url.endsWith('/calendars/business')) return Response.json({ id: 'business', summary: 'Business' });
+  } });
+  Object.assign(f.config, { preview: true });
+  f.config.calendars.push('business', 'sws-calendar');
+  await f.connect();
+  assert.equal((await f.service.status('u')).calendarId, 'business');
+  await assert.rejects(f.service.select('u', 'primary'), { code: 'GOOGLE_OWNER' });
+  await assert.rejects(f.service.createCalendar('u'), { code: 'GOOGLE_OWNER' });
+  await f.service.select('u', 'sws-calendar');
+  assert.equal((await f.service.status('u')).calendarId, 'sws-calendar');
+  await f.service.select('u', 'business');
+  const data = { refreshGoogle: async (window, user, id) => {
+    assert.equal(id, 'business'); return { refreshedAt: new Date() };
+  } };
+  await f.service.refresh('u', data, undefined, ['public']);
+  assert.equal((await f.service.status('u')).calendarName, 'Business');
+  for (const visibility of ['public', 'staff', 'members']) {
+    f.event.visibility = visibility;
+    await assert.rejects(f.service.sync('u', f.data, f.event._id, 0, false), { code: 'PREVIEW_READ_ONLY' });
+  }
+  assert.ok(!f.calls.some(c => c.url.includes('/calendars/') && c.method !== 'GET'));
+});
+
+test('Preview can only insert a single private test copy with no invitations', async () => {
+  const f = fixture();
+  f.config.preview = true;
+  f.config.calendars.push('business');
+  await f.connect();
+  f.event.visibility = 'test';
+  await assert.rejects(f.service.sync('u', f.data, f.event._id, 0, false), { code: 'PREVIEW_READ_ONLY' });
+  f.event.createdBy = 'u';
+  await assert.rejects(f.service.sync('u', f.data, f.event._id, 0, true), { code: 'PREVIEW_READ_ONLY' });
+  await f.service.sync('u', f.data, f.event._id, 0, false);
+  await assert.rejects(f.service.sync('u', f.data, f.event._id, 1, false), { code: 'PREVIEW_READ_ONLY' });
+  const writes = f.calls.filter(c => c.url.includes('/calendars/') && c.method !== 'GET');
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].method, 'POST');
+  assert.match(writes[0].url, /business\/events\?sendUpdates=none/);
+  const body = JSON.parse(writes[0].body);
+  assert.equal(body.visibility, 'private');
+  assert.equal(body.transparency, 'transparent');
+  assert.equal(body.attendees, undefined);
+  assert.equal(body.description, undefined);
+  assert.equal(body.conferenceData, undefined);
 });

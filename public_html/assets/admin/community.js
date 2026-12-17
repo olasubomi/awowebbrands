@@ -43,7 +43,7 @@
     if (event.recurrence) el('p', 'Repeats every ' + event.recurrence.interval + ' ' +
       ({ daily: 'day', weekly: 'week', monthly: 'month' })[event.recurrence.frequency] +
       (event.recurrence.interval > 1 ? 's' : '') + (event.recurrence.until ? ' through ' + event.recurrence.until : ''), card);
-    el('p', event.status === 'cancelled' ? 'Cancelled' : event.visibility === 'staff' ? 'Employees and contractors' : event.visibility === 'members' ? 'Community members' : 'Public event', card);
+    el('p', event.status === 'cancelled' ? 'Cancelled' : event.visibility === 'test' ? 'Private test · Preview organizers only' : event.visibility === 'staff' ? 'Employees and contractors' : event.visibility === 'members' ? 'Community members' : 'Public event', card);
     if (me) {
       el('p', 'RSVP: ' + (event.rsvp || 'Not answered') + ' · Attendance: ' + (event.attendance || 'unconfirmed'), card);
       if (event.status !== 'cancelled' && new Date(event.endsAt) > new Date()) {
@@ -56,7 +56,17 @@
       }
       if (managing() && google?.calendarReady) {
         const owner = !event.googleCalendar?.ownerId || event.googleCalendar.ownerId === me.id;
-        if (owner) {
+        if (google.preview) {
+          if (event.visibility === 'test' && !event.googleCalendar && event.status === 'scheduled' && event.ownTest) {
+            button('Create private Google test copy', card, async () => {
+              if (!window.confirm('Create one private, guest-free copy of this date on ' + google.calendarId + '? Later edits stay in Preview.')) return;
+              await request('/api/workspace/google-calendar/events/' + event.id, 'POST', { version: event.version, withMeet: false });
+              await load();
+              notify('Private test copy created. No guests were invited.');
+            });
+          }
+          if (event.googleCalendar?.test) el('p', 'Private test copy created. Changes stay in Preview.', card);
+        } else if (owner) {
           if (event.firstOccurrence && new Date(event.startsAt) > new Date() && !event.googleCalendar && !event.exception && event.status === 'scheduled') {
             button('Publish series to Google', card, async () => {
               if (!window.confirm('Create a recurring event on your SWS Google calendar? Use this on the first date of a new series.')) return;
@@ -75,7 +85,7 @@
         if (event.googleCalendar?.url) { const u = new URL(event.googleCalendar.url); if (u.protocol === 'https:' && ['www.google.com', 'calendar.google.com'].includes(u.hostname)) { const a = el('a', 'Open in Google Calendar', card); a.href = u.href; a.target = '_blank'; a.rel = 'noopener noreferrer'; } }
         if (event.googleCalendar?.meetStatus === 'pending') el('p', 'Google Meet is being prepared. Refresh the Google link shortly.', card);
         if (event.googleCalendar?.masterId) el('p', 'Google recurring meeting · edits apply to this date only.', card);
-        if (event.googleCalendar && event.googleCalendar.swsVersion !== event.version) el('p', 'This event changed in SWS. Sync it to update Google Calendar.', card);
+        if (!google.preview && event.googleCalendar && event.googleCalendar.swsVersion !== event.version) el('p', 'This event changed in SWS. Sync it to update Google Calendar.', card);
       }
       if (managing()) { button('Edit event', card, () => edit(event)); button('RSVP and attendance', card, () => roster(event)); }
     } else el('p', 'Sign in with an approved membership to RSVP and join.', card);
@@ -245,8 +255,12 @@
     status.textContent = 'Checking the next 180 days…';
     try {
       const result = await request('/api/workspace/google-calendar/refresh', 'POST', publish ? { publish } : {});
+      showSource({ ...google, calendarName: result.calendarName, lastRefresh: result.refreshedAt });
       status.textContent = 'Refreshed ' + new Date(result.refreshedAt).toLocaleString() + ' · ' +
         result.changed + ' meetings updated.' + (result.conflicts ? ' Meetings needing review: ' + result.conflicts + '.' : '');
+      if (result.defaultDates && google.preview) {
+        el('p', result.defaultDates + ' recurring dates use Google’s default visibility. Only explicitly public series are offered for publication.', target);
+      }
       if (result.candidates.length) el('h3', 'Public Google series available to publish', target);
       for (const series of result.candidates) {
         button('Publish ' + series.title, target, async () => {
@@ -265,10 +279,34 @@
     await load();
     await loadCalendar();
   });
+  function showSource(info) {
+    byId('calendar-source').hidden = !info.connected || !info.choices?.length;
+    if (byId('calendar-source').hidden) return;
+    byId('source-name').textContent = info.calendarName || 'Calendar name pending refresh';
+    byId('source-id').textContent = 'Calendar ID · ' + info.calendarId;
+    byId('source-time').textContent = info.lastRefresh ? 'Last successful refresh · ' + new Date(info.lastRefresh).toLocaleString() : 'No successful refresh recorded';
+    const select = byId('source-select');
+    select.replaceChildren();
+    info.choices.forEach((id, i) => {
+      const label = ['Shared business calendar', 'Previous Preview', 'Legacy Preview'][i] || 'SWS calendar';
+      select.add(new Option(label + ' · …' + id.split('@')[0].slice(-12), id));
+    });
+    select.value = info.calendarId;
+  }
+  byId('source-save').onclick = () => action(async () => {
+    await request('/api/workspace/google-calendar/calendar', 'POST', { calendarId: byId('source-select').value });
+    await googleStatus();
+    await refreshGoogle();
+    await load();
+    await loadCalendar();
+  });
   async function googleStatus() {
     if (!managing()) return;
     google = await request('/api/workspace/google-calendar');
-    document.getElementById('google-calendar-state').textContent = !google.configured ? 'Google Calendar is awaiting administrator setup. You can save SWS events without a meeting link.' : !google.connected ? 'Connect your Google account to create a separate SWS business calendar.' : !google.calendarReady ? (google.calendarCreationUnknown ? 'Calendar creation could not be confirmed. Contact an administrator before creating another.' : 'Connected as ' + google.email + '. Create your SWS business calendar next.') : 'Connected as ' + google.email + '. Ready to link events and request Google Meet rooms.';
+    document.getElementById('google-calendar-state').textContent = !google.configured ? 'Google Calendar is awaiting administrator setup. You can save SWS events without a meeting link.' : !google.connected ? 'Connect your Google account to access your SWS calendar.' : !google.calendarReady ? (google.calendarCreationUnknown ? 'Calendar creation could not be confirmed. Contact an administrator before creating another.' : 'Connected as ' + google.email + '. Create your SWS business calendar next.') : 'Connected as ' + google.email + '. Ready to link events and request Google Meet rooms.';
+    showSource(google);
+    if (google.preview && google.connected && google.calendarReady)
+      byId('google-calendar-state').textContent = 'Connected as ' + google.email + '. Real Google meetings are read-only in Preview.';
     document.getElementById('google-connect').hidden = !google.configured;
     document.getElementById('google-connect').textContent = google.connected ? 'Reconnect Google Calendar' : 'Connect Google Calendar';
     document.getElementById('google-create-calendar').hidden = !google.connected || google.calendarReady || google.calendarCreationUnknown;
@@ -316,6 +354,6 @@
     await load();
     if (!detailId) await loadCalendar();
     await summary();
-    if (googleResult) notify(googleResult === 'connected' ? 'Google account connected. Create your SWS business calendar next if needed.' : (Object.hasOwn(googleFailures, googleQuery.get('reason')) ? googleFailures[googleQuery.get('reason')] : googleFailures.GOOGLE_UNAVAILABLE) + googleReference);
+    if (googleResult) notify(googleResult === 'connected' ? 'Google account connected. Check Calendar settings for your selected calendar.' : (Object.hasOwn(googleFailures, googleQuery.get('reason')) ? googleFailures[googleQuery.get('reason')] : googleFailures.GOOGLE_UNAVAILABLE) + googleReference);
   });
 })();
