@@ -1,0 +1,65 @@
+name: SWS
+on:
+  pull_request:
+  push:
+    branches: [main, feat/sws-14-shared-account-preview]
+permissions:
+  contents: read
+  pull-requests: read
+concurrency:
+  group: sws-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit
+      - name: Start disposable replica set
+        run: |
+          docker run -d --name sws-test --network host mongo:7 --replSet rs0 --bind_ip localhost
+          for i in {1..30}; do
+            if docker exec sws-test mongosh --quiet --eval 'rs.initiate({_id:"rs0",members:[{_id:0,host:"localhost:27017"}]})' ; then exit 0; fi
+            sleep 2
+          done
+          exit 1
+      - run: npm test
+        env:
+          SWS_TEST_MONGODB_URI: mongodb://localhost:27017/?replicaSet=rs0
+  preview:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/feat/sws-14-shared-account-preview'
+    runs-on: ubuntu-latest
+    environment: sws-preview
+    steps:
+      - name: Publish tested revision to Preview
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          : "${VERCEL_TOKEN:?Configure VERCEL_TOKEN in sws-preview}"
+          team='?teamId=team_KLc77c0Is97Qt1TFDllPdJTt'
+          project=prj_5ItGCPrZPG9VcOf7schdyNCPp2Gg
+          vercel_api() {
+            curl -fsS -H "Authorization: Bearer $VERCEL_TOKEN" -H 'Content-Type: application/json' "https://api.vercel.com/$1$team" "${@:2}"
+          }
+          payload=$(jq -cn --arg ref "$GITHUB_REF_NAME" --arg sha "$GITHUB_SHA" --arg project "$project" '{name:"soft-web-services",project:$project,gitSource:{type:"github",repoId:599305578,ref:$ref,sha:$sha}}')
+          id=$(vercel_api v13/deployments -d "$payload" | jq -er .id)
+          for i in {1..90}; do
+            build=$(vercel_api "v13/deployments/$id")
+            case $(jq -r .readyState <<< "$build") in
+              ERROR|CANCELED) exit 1 ;;
+              READY)
+                jq -e --arg project "$project" --arg sha "$GITHUB_SHA" '.projectId==$project and .target==null and .meta.githubCommitSha==$sha' <<< "$build"
+                test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$GITHUB_REF_NAME" --jq .object.sha)" = "$GITHUB_SHA"
+                vercel_api "v2/deployments/$id/aliases" -d '{"alias":"preview.softwebs.io"}' | jq -e '.alias=="preview.softwebs.io"'
+                exit 0 ;;
+            esac
+            sleep 10
+          done
+          exit 1
