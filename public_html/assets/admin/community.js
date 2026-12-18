@@ -248,24 +248,26 @@
     month.value = dayKey(new Date(y,m - 1 + offset,1)).slice(0,7);
     await loadCalendar();
   }));
-  async function refreshGoogle(publish) {
+  async function refreshGoogle(publish, defaultCalendar) {
     const status = byId('sync-state');
     const target = byId('google-series');
     target.replaceChildren();
     status.textContent = 'Checking the next 180 days…';
     try {
-      const result = await request('/api/workspace/google-calendar/refresh', 'POST', publish ? { publish } : {});
+      const result = await request('/api/workspace/google-calendar/refresh', 'POST', publish ? { publish, defaultCalendar } : {});
       showSource({ ...google, calendarName: result.calendarName, lastRefresh: result.refreshedAt });
       status.textContent = 'Refreshed ' + new Date(result.refreshedAt).toLocaleString() + ' · ' +
         result.changed + ' meetings updated.' + (result.conflicts ? ' Meetings needing review: ' + result.conflicts + '.' : '');
       if (result.defaultDates && google.preview) {
-        el('p', result.defaultDates + ' recurring dates use Google’s default visibility. Only explicitly public series are offered for publication.', target);
+        el('p', result.defaultDates + ' recurring dates use Google’s default visibility. Publishing a series makes its titles and dates public on Preview.', target);
       }
-      if (result.candidates.length) el('h3', 'Public Google series available to publish', target);
+      if (result.candidates.length) el('h3', 'Google series available to publish', target);
       for (const series of result.candidates) {
+        const source = series.defaultVisibility ? google.calendarId : undefined;
+        if (series.defaultVisibility) el('p', 'Google visibility · Default', target);
         button('Publish ' + series.title, target, async () => {
-          if (!window.confirm('Publish the upcoming dates and titles of this series on the public SWS calendar?')) return;
-          await refreshGoogle(series.id);
+          if (!window.confirm('Publish upcoming titles and dates for “' + series.title + '” on the public SWS calendar?' + (source ? ' This includes future dates with default Google visibility. Private dates stay hidden.' : ''))) return;
+          await refreshGoogle(series.id, source);
           await load();
           await loadCalendar();
         });

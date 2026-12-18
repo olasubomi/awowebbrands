@@ -91,3 +91,24 @@ test('native Google instances bind to materialized SWS dates without creating ne
   assert.deepEqual(result.changes.map(c => c.current), [first, next]);
   assert.equal(result.changes[1].fields.googleCalendar.eventId, 'another');
 });
+
+test('shared calendar default dates require separate approval and never include private exceptions', () => {
+  const shared = (items, linked = [], publish, approveDefault = false) =>
+    reconcile({ items, now, end: new Date('2030-06-01'), approveDefault }, linked, 'owner', 'cal', publish, [], true);
+  const date = { ...item, visibility: undefined };
+  const dates = [date, { ...date, id: 'other', visibility: 'default' },
+    { ...date, id: 'secret', visibility: 'private' }, { ...date, id: 'hidden', visibility: 'confidential' }];
+  const review = shared(dates);
+  assert.equal(review.changes.length, 0);
+  assert.deepEqual(review.candidates, [{ id: 'master', title: 'Session', defaultVisibility: true }]);
+  assert.equal(shared(dates, [], 'master').changes.length, 0);
+  assert.equal(shared(dates, [], 'wrong', true).changes.length, 0);
+  const approved = shared(dates, [], 'master', true);
+  assert.equal(approved.changes.length, 2);
+  const row = { ...approved.changes[0].fields, version: 0 };
+  assert.equal(shared([date], [row]).changes.length, 0);
+  assert.equal(shared(dates, [row]).changes.length, 1);
+  assert.equal(shared([{ ...date, visibility: 'private' }], [row]).changes[0].fields.googleHidden, true);
+  const old = { ...refresh([item], [], 'master').changes[0].fields, version: 0 };
+  assert.equal(shared([date], [old]).changes[0].fields.googleHidden, true);
+});

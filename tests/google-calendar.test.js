@@ -195,3 +195,20 @@ test('Preview can only insert a single private test copy with no invitations', a
   assert.equal(body.description, undefined);
   assert.equal(body.conferenceData, undefined);
 });
+
+test('shared organizer agenda includes defaults and rejects stale calendar approvals', async () => {
+  const f = fixture({ request(url) {
+    if (url.includes('/events?')) return Response.json({ items: [undefined, 'default', 'public', 'private', 'confidential']
+      .map((visibility, id) => ({ id: String(id), visibility, start: {}, end: {} })) });
+  } });
+  f.config.preview = true;
+  f.config.calendars.push('business', 'legacy');
+  await f.connect();
+  const agenda = await f.service.agenda('u', new Date(), new Date(Date.now() + 86400000));
+  assert.deepEqual(agenda.events.map(e => e.eventId), ['0', '1', '2']);
+  await assert.rejects(f.service.refresh('u', {}, 'master', ['public'], 'legacy'), { code: 'GOOGLE_OWNER' });
+  await f.service.refresh('u', { refreshGoogle: async window => {
+    assert.equal(window.approveDefault, true);
+    return { refreshedAt: new Date() };
+  } }, 'master', ['public'], 'business');
+});
