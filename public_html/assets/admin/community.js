@@ -40,7 +40,10 @@
     const card = el('article', '', parent); card.className = 'detail-card';
     const title = el('h2', '', card), link = el('a', event.title, title); link.href = (me ? '/workspace/events/' : '/events/') + event.id;
     el('p', when(event), card); el('p', event.description, card).className = 'request-text';
-    el('p', event.status === 'cancelled' ? 'Cancelled' : event.visibility === 'staff' ? 'Employees and contractors' : event.visibility === 'members' ? 'Community members' : 'Public event', card);
+    if (event.recurrence) el('p', 'Repeats every ' + event.recurrence.interval + ' ' +
+      ({ daily: 'day', weekly: 'week', monthly: 'month' })[event.recurrence.frequency] +
+      (event.recurrence.interval > 1 ? 's' : '') + (event.recurrence.until ? ' through ' + event.recurrence.until : ''), card);
+    el('p', event.status === 'cancelled' ? 'Cancelled' : event.visibility === 'test' ? 'Private test · Preview organizers only' : event.visibility === 'staff' ? 'Employees and contractors' : event.visibility === 'members' ? 'Community members' : 'Public event', card);
     if (me) {
       el('p', 'RSVP: ' + (event.rsvp || 'Not answered') + ' · Attendance: ' + (event.attendance || 'unconfirmed'), card);
       if (event.status !== 'cancelled' && new Date(event.endsAt) > new Date()) {
@@ -53,7 +56,26 @@
       }
       if (managing() && google?.calendarReady) {
         const owner = !event.googleCalendar?.ownerId || event.googleCalendar.ownerId === me.id;
-        if (owner) {
+        if (google.preview) {
+          if (event.visibility === 'test' && !event.googleCalendar && event.status === 'scheduled' && event.ownTest) {
+            button('Create private Google test copy', card, async () => {
+              if (!window.confirm('Create one private, guest-free copy of this date on ' + google.calendarId + '? Later edits stay in Preview.')) return;
+              await request('/api/workspace/google-calendar/events/' + event.id, 'POST', { version: event.version, withMeet: false });
+              await load();
+              notify('Private test copy created. No guests were invited.');
+            });
+          }
+          if (event.googleCalendar?.test) el('p', 'Private test copy created. Changes stay in Preview.', card);
+        } else if (owner) {
+          if (event.firstOccurrence && new Date(event.startsAt) > new Date() && !event.googleCalendar && !event.exception && event.status === 'scheduled') {
+            button('Publish series to Google', card, async () => {
+              if (!window.confirm('Create a recurring event on your SWS Google calendar? Use this on the first date of a new series.')) return;
+              await request('/api/workspace/google-calendar/events/' + event.id, 'POST', { version: event.version, withMeet: false, series: true });
+              await refreshGoogle();
+              await load();
+              await loadCalendar();
+            });
+          }
           button(event.googleCalendar ? 'Refresh Google link / sync event' : 'Create Google Calendar event + Meet', card, async () => {
             if (!event.googleCalendar && event.meetingUrl && !event.meetingUrl.startsWith('https://meet.google.com/') && !window.confirm('Create a Google Meet room and replace the current meeting link?')) return;
             const d = await request('/api/workspace/google-calendar/events/' + event.id, 'POST', { version: event.version, withMeet: true }); await load(); notify(d.message);
@@ -62,7 +84,8 @@
         } else el('p', 'Google sync is managed by the organizer who linked this event.', card);
         if (event.googleCalendar?.url) { const u = new URL(event.googleCalendar.url); if (u.protocol === 'https:' && ['www.google.com', 'calendar.google.com'].includes(u.hostname)) { const a = el('a', 'Open in Google Calendar', card); a.href = u.href; a.target = '_blank'; a.rel = 'noopener noreferrer'; } }
         if (event.googleCalendar?.meetStatus === 'pending') el('p', 'Google Meet is being prepared. Refresh the Google link shortly.', card);
-        if (event.googleCalendar && event.googleCalendar.swsVersion !== event.version) el('p', 'This event changed in SWS. Sync it to update Google Calendar.', card);
+        if (event.googleCalendar?.masterId) el('p', 'Google recurring meeting · edits apply to this date only.', card);
+        if (!google.preview && event.googleCalendar && event.googleCalendar.swsVersion !== event.version) el('p', 'This event changed in SWS. Sync it to update Google Calendar.', card);
       }
       if (managing()) { button('Edit event', card, () => edit(event)); button('RSVP and attendance', card, () => roster(event)); }
     } else el('p', 'Sign in with an approved membership to RSVP and join.', card);
@@ -95,10 +118,19 @@
     if (!list.childElementCount) el('p', 'No events to show yet.', list);
   }
   function localDate(value) { const d = new Date(value); return new Date(+d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16); }
+  function repeatOptions() {
+    const frequency = document.getElementById('event-frequency').value;
+    document.getElementById('repeat-options').hidden = !frequency;
+    document.getElementById('repeat-weekdays').hidden = frequency !== 'weekly';
+  }
+  document.getElementById('event-frequency').onchange = repeatOptions;
   function edit(event) {
     editing = event || null; form.reset(); clearErrors(); form.hidden = false; document.getElementById('event-form-title').textContent = event ? 'Edit event' : 'Create event';
     for (const [id, value] of Object.entries({ title: event?.title || '', description: event?.description || '', start: event ? localDate(event.startsAt) : '', end: event ? localDate(event.endsAt) : '', timezone: event?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone, visibility: event?.visibility || 'public', link: event?.meetingUrl || '', status: event?.status || 'scheduled' })) document.getElementById('event-' + id).value = value;
     document.getElementById('event-visibility').querySelector('[value="staff"]').hidden = !staff();
+    document.getElementById('repeat-settings').hidden = !!event;
+    document.getElementById('scope-settings').hidden = !event?.recurrence || event.exception || new Date(event.startsAt) <= new Date();
+    repeatOptions();
     form.scrollIntoView({ behavior: 'smooth' });
   }
   async function roster(event, cursor) {
@@ -124,6 +156,14 @@
     for (const [key, id] of [['startsAt', 'start'], ['endsAt', 'end']]) if (!value(id) || !Number.isFinite(new Date(value(id)).getTime())) errors[key] = 'Choose a valid ' + id + ' date and time.';
     if (Object.keys(errors).length) { showErrors(errors); return; }
     const body = { title: value('title'), description: value('description'), startsAt: new Date(value('start')).toISOString(), endsAt: new Date(value('end')).toISOString(), timezone: value('timezone').trim(), visibility: value('visibility'), meetingUrl: value('link').trim(), status: value('status'), ...(editing ? { version: editing.version } : {}) };
+    if (!editing && value('frequency')) {
+      const weekdays = [...form.querySelectorAll('[name=weekday]:checked')].map(input => Number(input.value));
+      body.recurrence = { frequency: value('frequency'), interval: Number(value('interval')),
+        ...(value('frequency') === 'weekly' && weekdays.length ? { weekdays } : {}),
+        ...(value('until') ? { until: value('until') } : {}) };
+    }
+    if (editing?.recurrence) body.scope = value('scope');
+    if (body.scope === 'series' && !window.confirm('Apply these changes to all upcoming meetings in this series?')) return;
     if (body.status === 'cancelled' && !window.confirm('Cancel this event? It will be excluded from attendance totals.')) return;
     await request('/api/workspace/events' + (editing ? '/' + editing.id : ''), editing ? 'PATCH' : 'POST', body); form.hidden = true; await load(); notify('Event saved. No invitation emails were sent.'); await loadCalendar();
   }, true); });
@@ -167,9 +207,11 @@
       try { remote = await monthPages('/api/workspace/google-calendar/agenda', range, true); }
       catch (_) { googleError = ' Google events could not be loaded. The SWS schedule is shown below.'; }
     }
+    const linked = new Set(sws.events.filter(e => e.googleCalendar?.ownerId === me?.id && e.googleCalendar)
+      .map(e => e.googleCalendar.eventId));
     const items = [
       ...sws.events.map(e => ({ title: e.title, start: e.startsAt, end: e.endsAt, cancelled: e.status === 'cancelled', href: (me ? '/workspace/events/' : '/events/') + e.id })),
-      ...remote.events.map(e => ({ title: e.title, start: e.start, end: e.end, href: e.url, google: true }))
+      ...remote.events.filter(e => !linked.has(e.eventId)).map(e => ({ title: e.title, start: e.start, end: e.end, href: e.url, google: true }))
     ].filter(e => e.start && Number.isFinite(Date.parse(e.start)));
     const allDay = v => /^\d{4}-\d{2}-\d{2}$/.test(v || '');
     const local = v => new Date(allDay(v) ? v + 'T00:00:00' : v);
@@ -206,14 +248,76 @@
     month.value = dayKey(new Date(y,m - 1 + offset,1)).slice(0,7);
     await loadCalendar();
   }));
+  async function refreshGoogle(publish, defaultCalendar) {
+    const status = byId('sync-state');
+    const target = byId('google-series');
+    target.replaceChildren();
+    status.textContent = 'Checking the next 180 days…';
+    try {
+      const result = await request('/api/workspace/google-calendar/refresh', 'POST', publish ? { publish, defaultCalendar } : {});
+      showSource({ ...google, calendarName: result.calendarName, lastRefresh: result.refreshedAt });
+      status.textContent = 'Refreshed ' + new Date(result.refreshedAt).toLocaleString() + ' · ' +
+        result.changed + ' meetings updated.' + (result.conflicts ? ' Meetings needing review: ' + result.conflicts + '.' : '');
+      if (result.defaultDates && google.preview) {
+        el('p', result.defaultDates + ' recurring dates use Google’s default visibility. Publishing a series makes its titles and dates public on Preview.', target);
+      }
+      if (result.candidates.length) el('h3', 'Google series available to publish', target);
+      for (const series of result.candidates) {
+        const source = series.defaultVisibility ? google.calendarId : undefined;
+        if (series.defaultVisibility) el('p', 'Google visibility · Default', target);
+        button('Publish ' + series.title, target, async () => {
+          if (!window.confirm('Publish upcoming titles and dates for “' + series.title + '” on the public SWS calendar?' + (source ? ' This includes future dates with default Google visibility. Private dates stay hidden.' : ''))) return;
+          await refreshGoogle(series.id, source);
+          await load();
+          await loadCalendar();
+        });
+      }
+    } catch (error) {
+      status.textContent = 'Google refresh failed. ' + error.message;
+    }
+  }
+  byId('google-refresh').onclick = () => action(async () => {
+    await refreshGoogle();
+    await load();
+    await loadCalendar();
+  });
+  function showSource(info) {
+    byId('calendar-source').hidden = !info.connected || !info.choices?.length;
+    if (byId('calendar-source').hidden) return;
+    byId('source-name').textContent = info.calendarName || 'Calendar name pending refresh';
+    byId('source-id').textContent = 'Calendar ID · ' + info.calendarId;
+    byId('source-time').textContent = info.lastRefresh ? 'Last successful refresh · ' + new Date(info.lastRefresh).toLocaleString() : 'No successful refresh recorded';
+    const select = byId('source-select');
+    select.replaceChildren();
+    info.choices.forEach((id, i) => {
+      const label = ['Shared business calendar', 'Previous Preview', 'Legacy Preview'][i] || 'SWS calendar';
+      select.add(new Option(label + ' · …' + id.split('@')[0].slice(-12), id));
+    });
+    select.value = info.calendarId;
+  }
+  byId('source-save').onclick = () => action(async () => {
+    await request('/api/workspace/google-calendar/calendar', 'POST', { calendarId: byId('source-select').value });
+    await googleStatus();
+    await refreshGoogle();
+    await load();
+    await loadCalendar();
+  });
   async function googleStatus() {
     if (!managing()) return;
     google = await request('/api/workspace/google-calendar');
-    document.getElementById('google-calendar-state').textContent = !google.configured ? 'Google Calendar is awaiting administrator setup. You can save SWS events without a meeting link.' : !google.connected ? 'Connect your Google account to create a separate SWS business calendar.' : !google.calendarReady ? (google.calendarCreationUnknown ? 'Calendar creation could not be confirmed. Contact an administrator before creating another.' : 'Connected as ' + google.email + '. Create your SWS business calendar next.') : 'Connected as ' + google.email + '. Ready to link events and request Google Meet rooms.';
+    document.getElementById('google-calendar-state').textContent = !google.configured ? 'Google Calendar is awaiting administrator setup. You can save SWS events without a meeting link.' : !google.connected ? 'Connect your Google account to access your SWS calendar.' : !google.calendarReady ? (google.calendarCreationUnknown ? 'Calendar creation could not be confirmed. Contact an administrator before creating another.' : 'Connected as ' + google.email + '. Create your SWS business calendar next.') : 'Connected as ' + google.email + '. Ready to link events and request Google Meet rooms.';
+    showSource(google);
+    if (google.preview && google.connected && google.calendarReady)
+      byId('google-calendar-state').textContent = 'Connected as ' + google.email + '. Real Google meetings are read-only in Preview.';
     document.getElementById('google-connect').hidden = !google.configured;
     document.getElementById('google-connect').textContent = google.connected ? 'Reconnect Google Calendar' : 'Connect Google Calendar';
     document.getElementById('google-create-calendar').hidden = !google.connected || google.calendarReady || google.calendarCreationUnknown;
     document.getElementById('google-disconnect').hidden = !google.connected;
+    byId('google-refresh').hidden = !google.calendarReady;
+    if (!google.calendarReady) {
+      byId('google-series').replaceChildren();
+      byId('sync-state').textContent = '';
+    }
     byId('calendar-google-control').hidden = !google.calendarReady;
     if (!google.calendarReady && calendarGoogle.checked) { calendarGoogle.checked = false; grid.replaceChildren(); agenda.replaceChildren(); calendarStatus.textContent = 'Select Show month to refresh the SWS calendar.'; }
   }
@@ -239,15 +343,19 @@
   if (googleResult) history.replaceState(null, '', location.pathname);
   action(async () => {
     const response = await fetch('/api/workspace/me', { credentials: 'same-origin' });
-    if (response.ok) me = await response.json();
+    if (response.ok) {
+      const account = await response.json();
+      if (!account.publicAccount) me = account;
+    }
     document.getElementById('organizer').hidden = !managing();
     const login = document.getElementById('member-login');
     if (me && login) { login.textContent = 'My workspace'; login.href = '/workspace'; }
     try { await googleStatus(); } catch (e) { notify(e.message); }
+    if (google?.calendarReady && location.pathname === '/workspace/events') await refreshGoogle();
     if (!detailId) byId('calendar-section').hidden = false;
     await load();
     if (!detailId) await loadCalendar();
     await summary();
-    if (googleResult) notify(googleResult === 'connected' ? 'Google account connected. Create your SWS business calendar next if needed.' : (Object.hasOwn(googleFailures, googleQuery.get('reason')) ? googleFailures[googleQuery.get('reason')] : googleFailures.GOOGLE_UNAVAILABLE) + googleReference);
+    if (googleResult) notify(googleResult === 'connected' ? 'Google account connected. Check Calendar settings for your selected calendar.' : (Object.hasOwn(googleFailures, googleQuery.get('reason')) ? googleFailures[googleQuery.get('reason')] : googleFailures.GOOGLE_UNAVAILABLE) + googleReference);
   });
 })();
