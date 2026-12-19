@@ -15,4 +15,8 @@
 #calendar-source { padding: 1rem; background: #f6f8f4; border: 1px solid var(--line); border-radius: 12px; margin: 1rem 0; }
 #source-id { overflow-wrap: anywhere; font-family: monospace; }
 #source-name { font-weight: 700; }
-#source-save { margin: 12px 0; }
+#sync-state { font-weight: 700; }
+#google-series article { padding: 1rem; margin: 1rem 0; border: 1px solid var(--line); border-radius: 12px; background: white; overflow-wrap: anywhere; }
+#google-series article strong { color: #38651b; font-size: .9rem; }
+#google-series article h3 { margin: .35rem 0; }
+#google-series article button { white-space: normal; max-width: 100%; margin-bottom: 0; }

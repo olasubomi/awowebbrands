@@ -100,11 +100,17 @@ test('shared calendar default dates require separate approval and never include 
     { ...date, id: 'secret', visibility: 'private' }, { ...date, id: 'hidden', visibility: 'confidential' }];
   const review = shared(dates);
   assert.equal(review.changes.length, 0);
-  assert.deepEqual(review.candidates, [{ id: 'master', title: 'Session', defaultVisibility: true }]);
+  assert.deepEqual(review.candidates, [{ id: 'master', title: 'Session', count: 2, next: new Date(item.start.dateTime), defaultVisibility: true }]);
   assert.equal(shared(dates, [], 'master').changes.length, 0);
   assert.equal(shared(dates, [], 'wrong', true).changes.length, 0);
   const approved = shared(dates, [], 'master', true);
   assert.equal(approved.changes.length, 2);
+  assert.equal(approved.published[0].count, 2);
+  assert.deepEqual(review.published, []);
+  const again = shared(dates, approved.changes.map(change => ({ ...change.fields, version: 0 })));
+  assert.deepEqual(again.published, approved.published);
+  assert.deepEqual(again.candidates, []);
+  assert.equal(again.changes.length, 0);
   const row = { ...approved.changes[0].fields, version: 0 };
   assert.equal(shared([date], [row]).changes.length, 0);
   assert.equal(shared(dates, [row]).changes.length, 1);

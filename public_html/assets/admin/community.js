@@ -32,7 +32,7 @@
     if (r.status === 401 && me) { location.assign('/login'); throw Error('Please sign in again.'); }
     const d = await r.json(); if (!r.ok) { const error = Error(d.message || 'Unable to complete this events request.'); error.errors = d.errors; throw error; } return d;
   }
-  async function action(fn, eventForm = false) { if (busy) return; busy = true; document.querySelectorAll('button').forEach(b => b.disabled = true); try { await fn(); } catch (e) { if (eventForm) showErrors(e.errors, e.message); else notify(e.message); } finally { busy = false; document.querySelectorAll('button').forEach(b => b.disabled = b.dataset.locked === 'true'); } }
+  async function action(fn, eventForm = false) { if (busy) return; busy = true; byId('source-select').disabled = true; document.querySelectorAll('button').forEach(b => b.disabled = true); try { await fn(); } catch (e) { if (eventForm) showErrors(e.errors, e.message); else notify(e.message); } finally { busy = false; byId('source-select').disabled = false; document.querySelectorAll('button').forEach(b => b.disabled = b.dataset.locked === 'true'); } }
   const managing = () => me?.permissions.includes('events:manage');
   const staff = () => me && (me.relationship !== null || me.roles.includes('admin'));
   const when = e => new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZone: e.timezone }).format(new Date(e.startsAt)) + ' – ' + new Intl.DateTimeFormat(undefined, { timeStyle: 'short', timeZone: e.timezone }).format(new Date(e.endsAt)) + ' (' + e.timezone + ')';
@@ -255,23 +255,37 @@
     status.textContent = 'Checking the next 180 days…';
     try {
       const result = await request('/api/workspace/google-calendar/refresh', 'POST', publish ? { publish, defaultCalendar } : {});
-      showSource({ ...google, calendarName: result.calendarName, lastRefresh: result.refreshedAt });
-      status.textContent = 'Refreshed ' + new Date(result.refreshedAt).toLocaleString() + ' · ' +
-        result.changed + ' meetings updated.' + (result.conflicts ? ' Meetings needing review: ' + result.conflicts + '.' : '');
-      if (result.defaultDates && google.preview) {
-        el('p', result.defaultDates + ' recurring dates use Google’s default visibility. Publishing a series makes its titles and dates public on Preview.', target);
+      google = { ...google, calendarName: result.calendarName, lastRefresh: result.refreshedAt };
+      showSource(google);
+      const total = rows => rows.reduce((sum, row) => sum + row.count, 0);
+      const pending = total(result.candidates);
+      const published = total(result.published);
+      const found = pending + published;
+      status.textContent = (found
+        ? found + ' recurring ' + (found === 1 ? 'date' : 'dates') + ' found · ' + published + ' published · ' + pending + ' awaiting approval'
+        : 'No eligible recurring meetings in the next 180 days. Check the calendar above or choose another source.') +
+        (result.conflicts ? ' Meetings needing review: ' + result.conflicts + '.' : '');
+      if (found) el('p', 'Next 180 days · Times shown in your local time zone', target);
+      function card(series, label) {
+        const row = el('article', '', target);
+        el('strong', label, row);
+        el('h3', series.title, row);
+        el('p', series.count + (series.count === 1 ? ' date' : ' dates') + ' · Next ' +
+          new Date(series.next).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }), row);
+        return row;
       }
-      if (result.candidates.length) el('h3', 'Google series available to publish', target);
       for (const series of result.candidates) {
+        const row = card(series, 'Awaiting approval');
         const source = series.defaultVisibility ? google.calendarId : undefined;
-        if (series.defaultVisibility) el('p', 'Google visibility · Default', target);
-        button('Publish ' + series.title, target, async () => {
+        if (series.defaultVisibility) el('p', 'Google visibility · Default', row);
+        button('Publish ' + series.title, row, async () => {
           if (!window.confirm('Publish upcoming titles and dates for “' + series.title + '” on the public SWS calendar?' + (source ? ' This includes future dates with default Google visibility. Private dates stay hidden.' : ''))) return;
           await refreshGoogle(series.id, source);
           await load();
           await loadCalendar();
         });
       }
+      for (const series of result.published) card(series, 'Published');
     } catch (error) {
       status.textContent = 'Google refresh failed. ' + error.message;
     }
@@ -295,9 +309,19 @@
     });
     select.value = info.calendarId;
   }
-  byId('source-save').onclick = () => action(async () => {
-    await request('/api/workspace/google-calendar/calendar', 'POST', { calendarId: byId('source-select').value });
-    await googleStatus();
+  byId('source-select').onchange = () => action(async () => {
+    const calendarId = byId('source-select').value;
+    byId('google-series').replaceChildren();
+    byId('sync-state').textContent = 'Loading selected calendar…';
+    try {
+      await request('/api/workspace/google-calendar/calendar', 'POST', { calendarId });
+      google = { ...google, calendarId, calendarName: null, lastRefresh: null };
+      showSource(google);
+    } catch (error) {
+      showSource(google);
+      byId('sync-state').textContent = 'Could not switch calendars. ' + error.message;
+      return;
+    }
     await refreshGoogle();
     await load();
     await loadCalendar();
@@ -356,6 +380,6 @@
     await load();
     if (!detailId) await loadCalendar();
     await summary();
-    if (googleResult) notify(googleResult === 'connected' ? 'Google account connected. Check Calendar settings for your selected calendar.' : (Object.hasOwn(googleFailures, googleQuery.get('reason')) ? googleFailures[googleQuery.get('reason')] : googleFailures.GOOGLE_UNAVAILABLE) + googleReference);
+    if (googleResult && googleResult !== 'connected') notify((Object.hasOwn(googleFailures, googleQuery.get('reason')) ? googleFailures[googleQuery.get('reason')] : googleFailures.GOOGLE_UNAVAILABLE) + googleReference);
   });
 })();
