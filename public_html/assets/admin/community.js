@@ -356,6 +356,16 @@
   document.getElementById('google-connect').addEventListener('click', () => action(async () => { const d = await request('/api/workspace/google-calendar/connect', 'POST', {}), u = new URL(d.url); if (u.origin !== 'https://accounts.google.com') throw Error('Invalid Google connection address.'); location.assign(u.href); }));
   document.getElementById('google-create-calendar').addEventListener('click', () => action(async () => { await request('/api/workspace/google-calendar/calendar', 'POST', {}); await googleStatus(); await load(); notify('Your SWS Google calendar is ready. Link an event using its Google Calendar button.'); }));
   document.getElementById('google-disconnect').addEventListener('click', () => action(async () => { if (!window.confirm('Disconnect this website from your Google account? Existing Google events will remain.')) return; await request('/api/workspace/google-calendar', 'DELETE', {}); await googleStatus(); await load(); notify('Google connection removed from this website.'); await loadCalendar(); }));
+  // Keep open calendars current without resetting an active form or an audience choice.
+  if (!detailId) setInterval(() => {
+    if (document.hidden || busy || !form.hidden || !byId('event-roster').hidden ||
+        byId('event-period').value === 'past' || list.querySelector(':focus') ||
+        list.querySelectorAll('.detail-card').length > 20) return;
+    action(async () => {
+      await load();
+      await loadCalendar();
+    });
+  }, 5 * 60 * 1000);
   const googleQuery = new URLSearchParams(location.search), googleResult = googleQuery.get('google');
   const googleFailures = {
     GOOGLE_DENIED: 'Google permission was declined. Connect again and allow the requested Calendar access.',

@@ -233,3 +233,46 @@ test('personal busy times have independent consent, credentials and owner-only s
   assert.equal((await f.service.status('u')).connected, true);
   assert.equal((await f.service.availability('u')).connected, false);
 });
+
+test('automatic checks refresh both approved calendars independently without changing the selected source', async () => {
+  const f = fixture({ request(url) {
+    if (url.includes('/events?')) return Response.json({ items: [] });
+  } });
+  f.config.preview = true;
+  f.config.calendars.push('business', 'previous');
+  await f.connect();
+  const sources = [];
+  const data = { async refreshGoogle(window, user, id, publish) {
+    sources.push([user, id, window.autoPublic, publish]);
+    if (id === 'business') throw Error('source unavailable');
+  } };
+  await assert.rejects(f.service.refreshSources('u', data, ['public'], 'different'), { code: 'GOOGLE_OWNER' });
+  assert.deepEqual(await f.service.refreshSources('u', data, ['public'], 'google-owner'), ['business']);
+  assert.deepEqual(sources, [['u', 'business', true, undefined], ['u', 'previous', false, undefined]]);
+  assert.equal((await f.service.status('u')).calendarId, 'business');
+  assert.ok(f.calls.filter(c => c.url.includes('/calendars/')).every(c => c.method === 'GET'));
+});
+
+test('automatic refresh is throttled and stops after access loss or a Google account change', async () => {
+  const f = fixture();
+  await f.connect();
+  let calls = 0;
+  const member = { roles: ['admin'], permissions: ['events:manage'] };
+  let current = member;
+  const sync = require('../lib/calendar-refresh').calendarRefresh({ googleCalendar: f.store },
+    { async refreshSources() { calls++; return []; } }, { current: async () => current });
+  await sync.check();
+  assert.equal(calls, 0);
+  await sync.bind('u', 'admin@example.test');
+  await Promise.all([sync.check(), sync.check()]);
+  await sync.check();
+  assert.equal(calls, 1);
+  current = null;
+  f.connections.get('sws:calendar-refresh').nextCheck = new Date(0);
+  await sync.check();
+  current = member;
+  f.connections.get('sws:calendar-refresh').nextCheck = new Date(0);
+  f.connections.get('u').googleSubject = 'other';
+  await sync.check();
+  assert.equal(calls, 1);
+});

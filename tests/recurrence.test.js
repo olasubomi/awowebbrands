@@ -126,3 +126,17 @@ test('developer series keep the restricted audience when Google adds dates', () 
   assert.equal(row.visibility, 'developers');
   assert.equal(refresh([{ ...item, id: 'second' }, item], [row]).changes[0].fields.visibility, 'developers');
 });
+
+test('automatic publication requires explicit public visibility and business calendar ownership', () => {
+  const run = (extra, linked = []) => reconcile({ items: [{ ...item, organizer: { email: 'business' }, ...extra }],
+    now, end: new Date('2030-06-01'), autoPublic: true }, linked, 'owner', 'business', undefined, [], true);
+  assert.equal(run({}).changes[0].fields.visibility, 'public');
+  assert.equal(run({ recurringEventId: undefined }).changes.length, 1);
+  for (const extra of [{ status: 'cancelled' }, { status: 'tentative' }, { visibility: 'private' },
+    { visibility: 'default' }, { visibility: undefined }, { visibility: 'confidential' },
+    { organizer: { email: 'guest' } }, { extendedProperties: { private: { swsEventId: 'test' } } }])
+    assert.equal(run(extra).changes.length, 0);
+  const approved = { ...run({}).changes[0].fields, version: 0, visibility: 'developers' };
+  assert.equal(run({ id: 'next' }, [approved]).changes[0].fields.visibility, 'developers');
+  assert.equal(run({ visibility: 'private' }, [approved]).changes[0].fields.googleHidden, true);
+});
