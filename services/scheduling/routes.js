@@ -13,7 +13,7 @@ function registerScheduling(app, { env, store, origin, sameOrigin, privateHeader
   const manage = (req, res, next) => canCreate(req.staff) ? next() : res.status(403).json({ message: 'Scheduling Organizer access is required.' });
   app.use(['/schedule', '/api/scheduling'], privateHeaders, (req, res, next) => { res.set('Referrer-Policy', 'no-referrer'); next(); });
   app.use(['/schedule', '/api/scheduling', '/workspace/scheduling', '/api/workspace/scheduling'], available);
-  app.get(['/schedule/:id', '/workspace/scheduling', '/workspace/scheduling/:id'], (req, res) => res.send(schedulingPage(req.path.startsWith('/workspace'), req.staff, navigation)));
+  app.get(['/schedule/:id', '/workspace/scheduling', '/workspace/scheduling/:id'], (req, res) => res.send(schedulingPage(req.path.startsWith('/workspace'), req.staff, { ...navigation, availability: env.VERCEL_ENV === 'preview' && env.SWS_GOOGLE_CALENDAR_ENABLED === 'true' })));
   app.use('/api/workspace/scheduling', manage);
   app.get('/api/workspace/scheduling', limited('list', 60), safe(async (req, res) => {
     const { after, q = '', status = 'all', order = 'newest' } = req.query;

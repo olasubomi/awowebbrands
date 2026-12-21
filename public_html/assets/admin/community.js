@@ -34,6 +34,7 @@
   }
   async function action(fn, eventForm = false) { if (busy) return; busy = true; byId('source-select').disabled = true; document.querySelectorAll('button').forEach(b => b.disabled = true); try { await fn(); } catch (e) { if (eventForm) showErrors(e.errors, e.message); else notify(e.message); } finally { busy = false; byId('source-select').disabled = false; document.querySelectorAll('button').forEach(b => b.disabled = b.dataset.locked === 'true'); } }
   const managing = () => me?.permissions.includes('events:manage');
+  const developer = () => me?.roles.some(r => ['developer', 'admin'].includes(r));
   const staff = () => me && (me.relationship !== null || me.roles.includes('admin'));
   const when = e => new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZone: e.timezone }).format(new Date(e.startsAt)) + ' – ' + new Intl.DateTimeFormat(undefined, { timeStyle: 'short', timeZone: e.timezone }).format(new Date(e.endsAt)) + ' (' + e.timezone + ')';
   function render(event, parent) {
@@ -43,7 +44,7 @@
     if (event.recurrence) el('p', 'Repeats every ' + event.recurrence.interval + ' ' +
       ({ daily: 'day', weekly: 'week', monthly: 'month' })[event.recurrence.frequency] +
       (event.recurrence.interval > 1 ? 's' : '') + (event.recurrence.until ? ' through ' + event.recurrence.until : ''), card);
-    el('p', event.status === 'cancelled' ? 'Cancelled' : event.visibility === 'test' ? 'Private test · Preview organizers only' : event.visibility === 'staff' ? 'Employees and contractors' : event.visibility === 'members' ? 'Community members' : 'Public event', card);
+    el('p', event.status === 'cancelled' ? 'Cancelled' : event.visibility === 'test' ? 'Private test · Preview organizers only' : event.visibility === 'developers' ? 'Developers and administrators' : event.visibility === 'staff' ? 'Employees and contractors' : event.visibility === 'members' ? 'Community members' : 'Public event', card);
     if (me) {
       el('p', 'RSVP: ' + (event.rsvp || 'Not answered') + ' · Attendance: ' + (event.attendance || 'unconfirmed'), card);
       if (event.status !== 'cancelled' && new Date(event.endsAt) > new Date()) {
@@ -127,6 +128,7 @@
   function edit(event) {
     editing = event || null; form.reset(); clearErrors(); form.hidden = false; document.getElementById('event-form-title').textContent = event ? 'Edit event' : 'Create event';
     for (const [id, value] of Object.entries({ title: event?.title || '', description: event?.description || '', start: event ? localDate(event.startsAt) : '', end: event ? localDate(event.endsAt) : '', timezone: event?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone, visibility: event?.visibility || 'public', link: event?.meetingUrl || '', status: event?.status || 'scheduled' })) document.getElementById('event-' + id).value = value;
+    byId('event-visibility').querySelector('[value="developers"]').hidden = !developer();
     document.getElementById('event-visibility').querySelector('[value="staff"]').hidden = !staff();
     document.getElementById('repeat-settings').hidden = !!event;
     document.getElementById('scope-settings').hidden = !event?.recurrence || event.exception || new Date(event.startsAt) <= new Date();
@@ -248,13 +250,13 @@
     month.value = dayKey(new Date(y,m - 1 + offset,1)).slice(0,7);
     await loadCalendar();
   }));
-  async function refreshGoogle(publish, defaultCalendar) {
+  async function refreshGoogle(publish, defaultCalendar, visibility) {
     const status = byId('sync-state');
     const target = byId('google-series');
     target.replaceChildren();
     status.textContent = 'Checking the next 180 days…';
     try {
-      const result = await request('/api/workspace/google-calendar/refresh', 'POST', publish ? { publish, defaultCalendar } : {});
+      const result = await request('/api/workspace/google-calendar/refresh', 'POST', publish ? { publish, defaultCalendar, visibility } : {});
       google = { ...google, calendarName: result.calendarName, lastRefresh: result.refreshedAt };
       showSource(google);
       const total = rows => rows.reduce((sum, row) => sum + row.count, 0);
@@ -274,18 +276,24 @@
           new Date(series.next).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }), row);
         return row;
       }
+      const labels = { public: 'Public', members: 'Community members', staff: 'Employees and contractors', developers: 'Developers and administrators' };
       for (const series of result.candidates) {
         const row = card(series, 'Awaiting approval');
         const source = series.defaultVisibility ? google.calendarId : undefined;
         if (series.defaultVisibility) el('p', 'Google visibility · Default', row);
+        const select = el('select', '', el('label', 'SWS audience', row));
+        for (const [key, label] of Object.entries(labels)) {
+          if ((key === 'developers' && !developer()) || (key === 'staff' && !staff())) continue;
+          select.add(new Option(label, key));
+        }
         button('Publish ' + series.title, row, async () => {
-          if (!window.confirm('Publish upcoming titles and dates for “' + series.title + '” on the public SWS calendar?' + (source ? ' This includes future dates with default Google visibility. Private dates stay hidden.' : ''))) return;
-          await refreshGoogle(series.id, source);
+          if (!window.confirm('Publish upcoming titles and dates for “' + series.title + '” for this audience? ' + labels[select.value] + '.' + (source ? ' This includes future dates with default Google visibility. Private dates stay hidden.' : ''))) return;
+          await refreshGoogle(series.id, source, select.value);
           await load();
           await loadCalendar();
         });
       }
-      for (const series of result.published) card(series, 'Published');
+      for (const series of result.published) card(series, 'Published · ' + labels[series.visibility]);
     } catch (error) {
       status.textContent = 'Google refresh failed. ' + error.message;
     }

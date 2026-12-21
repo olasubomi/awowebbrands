@@ -174,3 +174,21 @@ test('private test dates are limited to Preview organizers and never exported pu
   const prod = await fixture(t, { env: { VERCEL_ENV: 'production' } });
   assert.equal((await prod.request(path, await prod.login('organizer@example.com'), 'POST', input({ visibility: 'test' }))).status, 403);
 });
+
+test('developer events exclude public, community and unrelated staff, including direct URLs', async t => {
+  const f = await fixture(t);
+  const admin = await f.login('admin@example.com'), developer = await f.login('staff@example.com');
+  const organizer = await f.login('organizer@example.com');
+  const body = input({ visibility: 'developers' });
+  assert.equal((await f.request('/api/workspace/events', organizer, 'POST', body)).status, 403);
+  const response = await f.request('/api/workspace/events', admin, 'POST', body);
+  assert.equal(response.status, 201);
+  const id = (await response.json()).event.id;
+  const path = '/api/workspace/events/' + id;
+  assert.equal((await f.request(path, developer)).status, 200);
+  assert.equal((await f.request(path, organizer)).status, 404);
+  assert.equal((await f.request('/api/community/events/' + id)).status, 404);
+  assert.equal((await f.request('/events/calendar.ics')).status, 200);
+  assert.ok(!(await (await f.request('/events/calendar.ics')).text()).includes(body.title));
+  assert.ok(!audiences({ roles: ['product-manager'], relationship: 'employee' }).includes('developers'));
+});

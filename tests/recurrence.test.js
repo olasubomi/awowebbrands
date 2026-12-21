@@ -118,3 +118,11 @@ test('shared calendar default dates require separate approval and never include 
   const old = { ...refresh([item], [], 'master').changes[0].fields, version: 0 };
   assert.equal(shared([date], [old]).changes[0].fields.googleHidden, true);
 });
+
+test('developer series keep the restricted audience when Google adds dates', () => {
+  const window = { items: [item], now, end: new Date('2030-06-01'), visibility: 'developers' };
+  const first = reconcile(window, [], 'owner', 'cal', 'master');
+  const row = { ...first.changes[0].fields, version: 0 };
+  assert.equal(row.visibility, 'developers');
+  assert.equal(refresh([{ ...item, id: 'second' }, item], [row]).changes[0].fields.visibility, 'developers');
+});

@@ -212,3 +212,24 @@ test('shared organizer agenda includes defaults and rejects stale calendar appro
     return { refreshedAt: new Date() };
   } }, 'master', ['public'], 'business');
 });
+
+test('personal busy times have independent consent, credentials and owner-only sanitized results', async () => {
+  const start = '2030-01-01T12:00:00.000Z', end = '2030-01-01T13:00:00.000Z';
+  const f = fixture({ request(url, options) {
+    if (url.endsWith('/freeBusy')) {
+      assert.deepEqual(JSON.parse(options.body).items, [{ id: 'primary' }]);
+      return Response.json({ calendars: { primary: { busy: [{ start, end, summary: 'Private' }] } } });
+    }
+  } });
+  await f.connect();
+  const consent = new URL((await f.service.start('busy:u', 'session', true)).url);
+  assert.match(consent.searchParams.get('scope'), /calendar.freebusy$/);
+  const state = consent.searchParams.get('state');
+  await assert.rejects(f.service.callback('u', 'session', state, 'code'), { code: 'GOOGLE_STATE' });
+  await f.service.callback('busy:u', 'session', state, 'code');
+  assert.deepEqual(await f.service.availability('other'), { connected: false });
+  assert.deepEqual((await f.service.availability('u', new Date(start))).busy, [{ start, end }]);
+  await f.service.disconnect('busy:u');
+  assert.equal((await f.service.status('u')).connected, true);
+  assert.equal((await f.service.availability('u')).connected, false);
+});
