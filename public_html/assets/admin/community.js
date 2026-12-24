@@ -150,6 +150,7 @@
     }
     return { events, truncated: !!page };
   }
+  const sourceName = i => ['SWS Community Events', 'SWS Team Meetings'][i] || 'SWS calendar';
   async function loadCalendar() {
     if (detailId) return;
     const m = /^(\d{4})-(0[1-9]|1[0-2])$/.exec(month.value);
@@ -163,13 +164,23 @@
     try { sws = await monthPages(prefix(), range, false); }
     catch (e) { calendarStatus.textContent = 'Could not load this month.'; throw e; }
     let remote = { events: [] }, googleError = '';
-    if (managing() && google?.calendarReady && calendarGoogle.checked) {
-      try { remote = await monthPages('/api/workspace/google-calendar/agenda', range, true); }
-      catch (_) { googleError = ' Google events could not be loaded. The SWS schedule is shown below.'; }
+    const sources = google?.displaySources || [];
+    if (managing() && (google?.calendarReady || sources.length) && calendarGoogle.checked) {
+      // The two reads share one account lease. Keep them sequential and isolate errors.
+      for (let i = 0; i < (sources.length || 1); i++) {
+        const name = sources.length ? sourceName(i) : 'Google Calendar';
+        try {
+          const part = await monthPages('/api/workspace/google-calendar/agenda',
+            sources.length ? { ...range, source: String(i) } : range, true);
+          remote.events.push(...part.events.map(e => ({ ...e, name, source: sources[i] })));
+          remote.truncated ||= part.truncated;
+        } catch { googleError += ' Could not load ' + name + '.'; }
+      }
     }
+    const linked = new Set(sws.events.filter(e => e.googleCalendar).map(e => JSON.stringify([e.googleCalendar.calendarId, e.googleCalendar.eventId])));
     const items = [
       ...sws.events.map(e => ({ title: e.title, start: e.startsAt, end: e.endsAt, cancelled: e.status === 'cancelled', href: (me ? '/workspace/events/' : '/events/') + e.id })),
-      ...remote.events.map(e => ({ title: e.title, start: e.start, end: e.end, href: e.url, google: true }))
+      ...remote.events.filter(e => !linked.has(JSON.stringify([e.source || google?.calendarId, e.eventId]))).map(e => ({ title: e.title, start: e.start, end: e.end, href: e.url, google: e.name }))
     ].filter(e => e.start && Number.isFinite(Date.parse(e.start)));
     const allDay = v => /^\d{4}-\d{2}-\d{2}$/.test(v || '');
     const local = v => new Date(allDay(v) ? v + 'T00:00:00' : v);
@@ -180,7 +191,7 @@
     for (let i = 0; i < first.getDay(); i++) el('div', '', grid).setAttribute('aria-hidden', 'true');
     function item(parent, e, day) {
       const start = local(e.start);
-      const label = (allDay(e.start) ? 'All day' : dayKey(start) === day ? timeFormat.format(start) : 'Continues') + ' · ' + e.title + (e.cancelled ? ' (cancelled)' : '') + (e.google ? ' (Google)' : '');
+      const label = (allDay(e.start) ? 'All day' : dayKey(start) === day ? timeFormat.format(start) : 'Continues') + ' · ' + e.title + (e.cancelled ? ' (cancelled)' : '') + (e.google ? ' · ' + e.google : '');
       if (!e.href) { el('span', label, parent); return; }
       const link = el('a', label, parent); link.href = e.href;
       if (e.google) { link.target = '_blank'; link.rel = 'noopener noreferrer'; }
@@ -214,8 +225,13 @@
     document.getElementById('google-connect').textContent = google.connected ? 'Reconnect Google Calendar' : 'Connect Google Calendar';
     document.getElementById('google-create-calendar').hidden = !google.connected || google.calendarReady || google.calendarCreationUnknown;
     document.getElementById('google-disconnect').hidden = !google.connected;
-    byId('calendar-google-control').hidden = !google.calendarReady;
-    if (!google.calendarReady && calendarGoogle.checked) { calendarGoogle.checked = false; grid.replaceChildren(); agenda.replaceChildren(); calendarStatus.textContent = 'Select Show month to refresh the SWS calendar.'; }
+    const sources = google.displaySources || [];
+    const control = byId('calendar-google-control');
+    if (control.hidden && sources.length) calendarGoogle.checked = true;
+    control.hidden = !google.calendarReady && !sources.length;
+    byId('calendar-google-label').textContent = sources.length
+      ? 'Show ' + sources.map((_, i) => sourceName(i)).join(' and ') : 'Include Google meetings';
+    if (control.hidden && calendarGoogle.checked) { calendarGoogle.checked = false; grid.replaceChildren(); agenda.replaceChildren(); calendarStatus.textContent = 'Select Show month to refresh the SWS calendar.'; }
   }
   document.getElementById('google-connect').addEventListener('click', () => action(async () => { const d = await request('/api/workspace/google-calendar/connect', 'POST', {}), u = new URL(d.url); if (u.origin !== 'https://accounts.google.com') throw Error('Invalid Google connection address.'); location.assign(u.href); }));
   document.getElementById('google-create-calendar').addEventListener('click', () => action(async () => { await request('/api/workspace/google-calendar/calendar', 'POST', {}); await googleStatus(); await load(); notify('Your SWS Google calendar is ready. Link an event using its Google Calendar button.'); }));
