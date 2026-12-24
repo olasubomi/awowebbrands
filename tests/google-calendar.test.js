@@ -276,3 +276,24 @@ test('automatic refresh is throttled and stops after access loss or a Google acc
   await sync.check();
   assert.equal(calls, 1);
 });
+
+test('organizer display reads only the two configured calendars without changing the write destination', async () => {
+  const f = fixture({ request(url) {
+    if (url.includes('/events?')) return Response.json({ items: [
+      { id: 'one', summary: new URL(url).pathname.split('/').at(-2) },
+      { id: 'private', visibility: 'private' }, { visibility: 'confidential' },
+      { extendedProperties: { private: { swsPreviewTest: 'test' } } }
+    ] });
+  } });
+  f.config.display.push('business', 'team');
+  await f.connect();
+  const start = new Date(), end = new Date(+start + 86400000);
+  for (const [i, name] of ['business', 'team'].entries()) {
+    const result = await f.service.agenda('u', start, end, undefined, i);
+    assert.deepEqual(result.events.map(e => e.title), [name]);
+  }
+  await assert.rejects(f.service.agenda('u', start, end, undefined, 2), { code: 'GOOGLE_OWNER' });
+  await assert.rejects(f.service.agenda('u', start, end, undefined, 'primary'), { code: 'GOOGLE_OWNER' });
+  assert.equal(f.connections.get('u').calendarId, null);
+  assert.ok(f.calls.filter(c => c.url.includes('/calendars/')).every(c => c.method === 'GET'));
+});
