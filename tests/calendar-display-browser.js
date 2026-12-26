@@ -36,7 +36,23 @@ test('monthly view shows both sources, keeping community dates if team access fa
   await page.setViewportSize({ width: 390, height: 844 });
   await page.locator('#calendar-agenda').getByText(/Standups.*SWS Team Meetings/).waitFor();
   await page.setViewportSize({ width: 1280, height: 720 });
-  assert.equal(await page.isChecked('#calendar-google'), true);
+  const community = page.getByRole('checkbox', { name: 'SWS Community Events', exact: true });
+  const team = page.getByRole('checkbox', { name: 'SWS Team Meetings', exact: true });
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 800 });
+    const view = width === 390 ? page.locator('#calendar-agenda') : agenda;
+    for (const [a, b] of [[true, true], [true, false], [false, false], [false, true]]) {
+      await community.setChecked(a);
+      await team.setChecked(b);
+      assert.equal((await view.innerText()).includes('Q&A'), a);
+      assert.equal((await view.innerText()).includes('Standups'), b);
+    }
+  }
+  await page.reload();
+  await page.locator('#calendar-agenda').getByText(/Standups/).waitFor();
+  assert.equal(await community.isChecked(), false);
+  await community.check();
+  await page.setViewportSize({ width: 1280, height: 720 });
   failed = true;
   await page.click('#calendar-load');
   await page.getByText(/Could not load SWS Team Meetings/).waitFor();

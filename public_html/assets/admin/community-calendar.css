@@ -4,3 +4,8 @@
 .community-calendar-day a,.community-calendar-day span{display:block;font-size:.85rem;margin-top:.25rem}
 .community-calendar-agenda{display:none}
 @media(max-width:700px){.community-calendar-grid{display:none}.community-calendar-agenda{display:block;padding-left:1.25rem}}
+
+#calendar-filters:not([hidden]) { display:flex; flex-wrap:wrap; gap:4px 18px; margin:14px 0; }
+#calendar-filters label { display:flex; align-items:center; gap:10px; margin:0; min-height:44px; cursor:pointer; font-weight:600; }
+#calendar-filters input[type=checkbox] { appearance:auto; width:20px; height:20px; min-height:0; flex:none; margin:0; padding:0; accent-color:#326223; }
+@media(max-width:700px) { #calendar-filters label { width:100%; } }
