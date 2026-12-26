@@ -10,7 +10,7 @@ Implemented behind a separate feature flag. Live Google OAuth/calendar/Meet veri
 4. On an SWS event card, select Create Google Calendar event + Meet, or the option without Meet.
 5. Google creates/updates the linked event. If its Meet room is still pending, use Refresh Google link shortly afterward. The website saves the confirmed Meet URL as the protected SWS meeting link.
 
-SWS remains the source of truth for title, time, description and cancellation. Changes made in SWS are not silently pushed to Google: use Sync on the event card. Changes made directly in Google are not imported. Attendee lists, RSVPs, invitations, reminders and attendance are not synchronized. Attendance still requires organizer confirmation after the meeting ends. Members do not need Google OAuth merely to RSVP or join.
+SWS remains the source of truth for title, time, description and cancellation. Changes made in SWS are not silently pushed to Google: use Sync on the event card. Preview can refresh linked meeting dates, titles and cancellations from Google. See [SWS-38](recurring-events.md). Attendee lists, RSVPs, invitations, reminders and attendance are not synchronized. Attendance still requires organizer confirmation after the meeting ends. Members do not need Google OAuth merely to RSVP or join.
 
 Only the original linking SWS organizer can update that Google connection/event. Other authorized organizers can still manage SWS event details. Prefer a durable company-owned Google account for business events. Switching to another Google account/calendar is not an automatic event migration.
 
@@ -96,6 +96,6 @@ These classifications do not prove the cause of earlier generic failures; a fres
 
 Events shows a navigable month grid and switches to a dated agenda on narrow screens. Times use the viewer’s local zone. Selecting an SWS event opens its detail page with the existing RSVP and organizer attendance controls. The public and signed-in calendar use their existing event audience rules.
 
-Organizers can include Google-only events from their connected SWS Google calendar. Linked Google copies are excluded from this read-only overlay, so SWS events stay listed once and retain their SWS visibility and controls. Google-only entries open in Google Calendar and are not imported into SWS.
+Organizers can include Google-only events from their connected SWS Google calendar. Linked Google copies are excluded from this read-only overlay, so SWS events stay listed once and retain their SWS visibility and controls. The overlay is read-only. Organizers may separately publish eligible public series using Refresh Google meetings.
 
 The SWS event list APIs accept a paired UTC `start` and `end` range of up to 32 days, with optional `after` for pagination. The organizer-only Google overlay uses `GET /api/workspace/google-calendar/agenda?start=<ISO UTC>&end=<ISO UTC>`, with optional `page`. The server selects the calendar from the organizer’s connection. The UI loads up to 250 entries per source for a month and flags any truncation.

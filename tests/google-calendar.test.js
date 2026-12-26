@@ -112,3 +112,221 @@ test('organizer agenda reads only the linked app calendar and excludes private G
   assert.equal(result.events.length, 2);
   assert.equal(result.next, 'next');
 });
+
+test('refresh uses the connected calendar and imported occurrences patch only their original Google instance', async () => {
+  const f = fixture({ request: url => url.includes('/events?') ? Response.json({ items: [] }) : null });
+  await f.connect();
+  await f.service.createCalendar('u');
+  let args;
+  await f.service.refresh('u', { refreshGoogle(...values) { args = values; return { refreshedAt: new Date() }; } }, 'series', ['public']);
+  assert.deepEqual(args.slice(1), ['u', 'sws-calendar', 'series', ['public']]);
+  const eventId = 'series_20300101T100000Z';
+  f.event.googleCalendar = { eventId, masterId: 'series', calendarId: 'sws-calendar', ownerId: 'u', etag: 'v1' };
+  f.remote.set(eventId, { id: eventId, recurringEventId: 'series', etag: 'v2' });
+  await assert.rejects(f.service.sync('u', f.data, f.event._id, 0, false), { code: 'GOOGLE_EVENT_CHANGED' });
+  f.event.googleCalendar.etag = 'v2';
+  await f.service.sync('u', f.data, f.event._id, 0, false);
+  const write = f.calls.find(c => c.method === 'PATCH');
+  assert.ok(write.url.includes('/events/' + eventId + '?'));
+  assert.equal(write.headers['If-Match'], 'v2');
+  assert.equal(JSON.parse(write.body).description, undefined);
+  assert.equal(f.remote.size, 1);
+});
+
+test('new weekly SWS series exports a Google rule with inclusive local end and refuses a second publication', async () => {
+  const f = fixture();
+  await f.connect();
+  await f.service.createCalendar('u');
+  f.event.recurrence = { frequency: 'weekly', interval: 2, weekdays: [1, 3], until: '2030-04-01' };
+  f.event.seriesId = f.event._id;
+  f.data.publishable = async event => !event.googleCalendar;
+  await f.service.sync('u', f.data, f.event._id, 0, false, true);
+  const body = JSON.parse(f.calls.find(c => c.url.includes('/events?')).body);
+  assert.deepEqual(body.recurrence, ['RRULE:FREQ=WEEKLY;INTERVAL=2;WKST=MO;BYDAY=MO,WE;UNTIL=20300402T065959Z']);
+  assert.equal(f.event.googleCalendar.nativeMaster, true);
+  await assert.rejects(f.service.sync('u', f.data, f.event._id, 1, false, true), { code: 'GOOGLE_SERIES' });
+});
+
+test('Preview selects only approved calendars and blocks every real event write', async () => {
+  const f = fixture({ request(url) {
+    if (url.includes('/events?')) return Response.json({ summary: 'Business', items: [] });
+    if (url.endsWith('/calendars/business')) return Response.json({ id: 'business', summary: 'Business' });
+  } });
+  Object.assign(f.config, { preview: true });
+  f.config.calendars.push('business', 'sws-calendar');
+  await f.connect();
+  assert.equal((await f.service.status('u')).calendarId, 'business');
+  await assert.rejects(f.service.select('u', 'primary'), { code: 'GOOGLE_OWNER' });
+  await assert.rejects(f.service.createCalendar('u'), { code: 'GOOGLE_OWNER' });
+  await f.service.select('u', 'sws-calendar');
+  assert.equal((await f.service.status('u')).calendarId, 'sws-calendar');
+  await f.service.select('u', 'business');
+  const data = { refreshGoogle: async (window, user, id) => {
+    assert.equal(id, 'business'); return { refreshedAt: new Date() };
+  } };
+  await f.service.refresh('u', data, undefined, ['public']);
+  assert.equal((await f.service.status('u')).calendarName, 'Business');
+  for (const visibility of ['public', 'staff', 'members']) {
+    f.event.visibility = visibility;
+    await assert.rejects(f.service.sync('u', f.data, f.event._id, 0, false), { code: 'PREVIEW_READ_ONLY' });
+  }
+  assert.ok(!f.calls.some(c => c.url.includes('/calendars/') && c.method !== 'GET'));
+});
+
+test('Preview can only insert a single private test copy with no invitations', async () => {
+  const f = fixture();
+  f.config.preview = true;
+  f.config.calendars.push('business');
+  await f.connect();
+  f.event.visibility = 'test';
+  await assert.rejects(f.service.sync('u', f.data, f.event._id, 0, false), { code: 'PREVIEW_READ_ONLY' });
+  f.event.createdBy = 'u';
+  await assert.rejects(f.service.sync('u', f.data, f.event._id, 0, true), { code: 'PREVIEW_READ_ONLY' });
+  await f.service.sync('u', f.data, f.event._id, 0, false);
+  await assert.rejects(f.service.sync('u', f.data, f.event._id, 1, false), { code: 'PREVIEW_READ_ONLY' });
+  const writes = f.calls.filter(c => c.url.includes('/calendars/') && c.method !== 'GET');
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].method, 'POST');
+  assert.match(writes[0].url, /business\/events\?sendUpdates=none/);
+  const body = JSON.parse(writes[0].body);
+  assert.equal(body.visibility, 'private');
+  assert.equal(body.transparency, 'transparent');
+  assert.equal(body.attendees, undefined);
+  assert.equal(body.description, undefined);
+  assert.equal(body.conferenceData, undefined);
+});
+
+test('shared organizer agenda includes defaults and rejects stale calendar approvals', async () => {
+  const f = fixture({ request(url) {
+    if (url.includes('/events?')) return Response.json({ items: [undefined, 'default', 'public', 'private', 'confidential']
+      .map((visibility, id) => ({ id: String(id), visibility, start: {}, end: {} })) });
+  } });
+  f.config.preview = true;
+  f.config.calendars.push('business', 'legacy');
+  await f.connect();
+  const agenda = await f.service.agenda('u', new Date(), new Date(Date.now() + 86400000));
+  assert.deepEqual(agenda.events.map(e => e.eventId), ['0', '1', '2']);
+  await assert.rejects(f.service.refresh('u', {}, 'master', ['public'], 'legacy'), { code: 'GOOGLE_OWNER' });
+  await f.service.refresh('u', { refreshGoogle: async window => {
+    assert.equal(window.approveDefault, true);
+    return { refreshedAt: new Date() };
+  } }, 'master', ['public'], 'business');
+});
+
+test('personal busy times have independent consent, credentials and owner-only sanitized results', async () => {
+  const start = '2030-01-01T12:00:00.000Z', end = '2030-01-01T13:00:00.000Z';
+  const f = fixture({ request(url, options) {
+    if (url.endsWith('/freeBusy')) {
+      assert.deepEqual(JSON.parse(options.body).items, [{ id: 'primary' }]);
+      return Response.json({ calendars: { primary: { busy: [{ start, end, summary: 'Private' }] } } });
+    }
+  } });
+  await f.connect();
+  const consent = new URL((await f.service.start('busy:u', 'session', true)).url);
+  assert.match(consent.searchParams.get('scope'), /calendar.freebusy$/);
+  const state = consent.searchParams.get('state');
+  await assert.rejects(f.service.callback('u', 'session', state, 'code'), { code: 'GOOGLE_STATE' });
+  await f.service.callback('busy:u', 'session', state, 'code');
+  assert.deepEqual(await f.service.availability('other'), { connected: false });
+  assert.deepEqual((await f.service.availability('u', new Date(start))).busy, [{ start, end }]);
+  await f.service.disconnect('busy:u');
+  assert.equal((await f.service.status('u')).connected, true);
+  assert.equal((await f.service.availability('u')).connected, false);
+});
+
+test('automatic checks refresh both approved calendars independently without changing the selected source', async () => {
+  const f = fixture({ request(url) {
+    if (url.includes('/events?')) return Response.json({ items: [] });
+  } });
+  f.config.preview = true;
+  f.config.calendars.push('business', 'previous');
+  await f.connect();
+  const sources = [];
+  const data = { async refreshGoogle(window, user, id, publish) {
+    sources.push([user, id, window.autoPublic, publish]);
+    if (id === 'business') throw Error('source unavailable');
+  } };
+  await assert.rejects(f.service.refreshSources('u', data, ['public'], 'different'), { code: 'GOOGLE_OWNER' });
+  assert.deepEqual(await f.service.refreshSources('u', data, ['public'], 'google-owner'), ['business']);
+  assert.deepEqual(sources, [['u', 'business', true, undefined], ['u', 'previous', false, undefined]]);
+  assert.equal((await f.service.status('u')).calendarId, 'business');
+  assert.ok(f.calls.filter(c => c.url.includes('/calendars/')).every(c => c.method === 'GET'));
+});
+
+test('automatic refresh is throttled and stops after access loss or a Google account change', async () => {
+  const f = fixture();
+  await f.connect();
+  let calls = 0;
+  const member = { roles: ['admin'], permissions: ['events:manage'] };
+  let current = member;
+  const sync = require('../lib/calendar-refresh').calendarRefresh({ googleCalendar: f.store },
+    { async refreshSources() { calls++; return []; } }, { current: async () => current });
+  await sync.check();
+  assert.equal(calls, 0);
+  await sync.bind('u', 'admin@example.test');
+  await Promise.all([sync.check(), sync.check()]);
+  await sync.check();
+  assert.equal(calls, 1);
+  current = null;
+  f.connections.get('sws:calendar-refresh').nextCheck = new Date(0);
+  await sync.check();
+  current = member;
+  f.connections.get('sws:calendar-refresh').nextCheck = new Date(0);
+  f.connections.get('u').googleSubject = 'other';
+  await sync.check();
+  assert.equal(calls, 1);
+});
+
+test('organizer display reads only the two configured calendars without changing the write destination', async () => {
+  const f = fixture({ request(url) {
+    if (url.includes('/events?')) return Response.json({ items: [
+      { id: 'one', summary: new URL(url).pathname.split('/').at(-2) },
+      { id: 'private', visibility: 'private' }, { visibility: 'confidential' },
+      { extendedProperties: { private: { swsPreviewTest: 'test' } } }
+    ] });
+  } });
+  f.config.display.push('business', 'team');
+  await f.connect();
+  const start = new Date(), end = new Date(+start + 86400000);
+  for (const [i, name] of ['business', 'team'].entries()) {
+    const result = await f.service.agenda('u', start, end, undefined, i);
+    assert.deepEqual(result.events.map(e => e.title), [name]);
+  }
+  await assert.rejects(f.service.agenda('u', start, end, undefined, 2), { code: 'GOOGLE_OWNER' });
+  await assert.rejects(f.service.agenda('u', start, end, undefined, 'primary'), { code: 'GOOGLE_OWNER' });
+  assert.equal(f.connections.get('u').calendarId, null);
+  assert.ok(f.calls.filter(c => c.url.includes('/calendars/')).every(c => c.method === 'GET'));
+});
+
+test('production shared sync requires opt-in and never redirects organizer exports to the review source', async () => {
+  const env = { VERCEL_ENV: 'production', SWS_GOOGLE_CALENDAR_ENABLED: 'true',
+    SWS_GOOGLE_CALENDAR_CLIENT_ID: 'client', SWS_GOOGLE_CALENDAR_CLIENT_SECRET: 'fixture',
+    SWS_GOOGLE_CALENDAR_ENCRYPTION_KEY: randomBytes(32).toString('base64'),
+    SWS_GOOGLE_DISPLAY_IDS: 'c_abc@group.calendar.google.com,c_def@group.calendar.google.com' };
+  const config = () => googleCalendarConfig(env, 'https://example.test');
+  assert.deepEqual(config().calendars, []);
+  env.SWS_GOOGLE_SHARED_SYNC_ENABLED = 'true';
+  assert.equal(config().preview, false);
+  assert.deepEqual(config().calendars, env.SWS_GOOGLE_DISPLAY_IDS.split(','));
+  const f = fixture({ request(url) {
+    if (url.endsWith('/calendars/team')) return Response.json({ id: 'team' });
+    if (url.includes('/events?') && url.includes('/team/')) return Response.json({ items: [] });
+  } });
+  await f.connect();
+  await f.service.createCalendar('u');
+  f.config.productionSync = true;
+  f.config.calendars.push('sws-calendar', 'team');
+  await f.service.select('u', 'team');
+  await f.service.refresh('u', { async refreshGoogle(window, user, id) {
+    assert.equal(window.autoPublic, false);
+    assert.equal(id, 'team');
+    return { refreshedAt: new Date() };
+  } }, undefined, ['public'], undefined, 'public', true);
+  f.event.visibility = 'developers';
+  await f.service.sync('u', f.data, f.event._id, 0, false);
+  const write = f.calls.find(c => c.method === 'POST' && c.url.includes('/events'));
+  assert.match(write.url, /calendars\/sws-calendar\/events/);
+  assert.equal(JSON.parse(write.body).visibility, 'private');
+  f.event.googleCalendar.external = true;
+  await assert.rejects(f.service.sync('u', f.data, f.event._id, f.event.version, false), { code: 'GOOGLE_IMPORTED' });
+});

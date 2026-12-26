@@ -140,6 +140,34 @@
       const fieldset = node('fieldset', undefined, $('response-options')); fieldset.className = 'response-option'; node('legend', labels.get(s.id), fieldset);
       ['yes', 'maybe', 'no'].forEach(c => { const label = node('label', undefined, fieldset), radio = node('input', undefined, label); radio.type = 'radio'; radio.name = 'availability-' + s.id; radio.value = c; radio.checked = (draft?.votes[i] ?? poll.myResponse?.votes[i]) === c; label.append(document.createTextNode(c[0].toUpperCase() + c.slice(1))); });
     });
+    if (!$('response-form').hidden && document.body.dataset.availability === 'true') {
+      const check = node('button', 'Check my Google busy times', $('response-options'));
+      check.type = 'button';
+      check.onclick = async () => {
+        check.disabled = true;
+        try {
+          const response = await fetch('/api/workspace/availability', { cache: 'no-store' });
+          if (!response.ok) throw Error();
+          const data = await response.json();
+          if (!data.connected || !check.isConnected) throw Error();
+          const fields = $('response-options').querySelectorAll('fieldset');
+          poll.slots.forEach((slot, i) => {
+            const start = Date.parse(slot.startsAt), end = Date.parse(slot.endsAt);
+            const busy = data.busy.some(b => Date.parse(b.start) < end && Date.parse(b.end) > start);
+            if (busy) {
+              node('strong', 'Busy on your Google calendar', fields[i]);
+              if (!fields[i].querySelector(':checked')) fields[i].querySelector('[value="no"]').checked = true;
+            } else if (start < Date.parse(data.timeMin) || end > Date.parse(data.timeMax)) {
+              node('span', 'Outside the 14-day check', fields[i]);
+            } else node('span', 'No Google conflict', fields[i]);
+          });
+          check.replaceWith('Review your choices before submitting. Only your votes are shared.');
+        } catch {
+          check.disabled = false;
+          notify('Availability unavailable. Check your personal Google connection in My Workspace.');
+        }
+      };
+    }
     $('withdraw').hidden = !poll.myResponse; $('organizer-panel').hidden = !manage;
     if (manage) {
       const now = Date.now(), changing = poll.status === 'finalized';
