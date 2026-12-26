@@ -35,7 +35,7 @@
   async function action(fn, eventForm = false) { if (busy) return; busy = true; byId('source-select').disabled = true; document.querySelectorAll('button').forEach(b => b.disabled = true); try { await fn(); } catch (e) { if (eventForm) showErrors(e.errors, e.message); else notify(e.message); } finally { busy = false; byId('source-select').disabled = false; document.querySelectorAll('button').forEach(b => b.disabled = b.dataset.locked === 'true'); } }
   const managing = () => me?.permissions.includes('events:manage');
   const developer = () => me?.roles.some(r => ['developer', 'admin'].includes(r));
-  const staff = () => me && (me.relationship !== null || me.roles.includes('admin'));
+  const staff = () => me && (me.relationship != null || me.roles.includes('admin'));
   const when = e => new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZone: e.timezone }).format(new Date(e.startsAt)) + ' – ' + new Intl.DateTimeFormat(undefined, { timeStyle: 'short', timeZone: e.timezone }).format(new Date(e.endsAt)) + ' (' + e.timezone + ')';
   function render(event, parent) {
     const card = el('article', '', parent); card.className = 'detail-card';
@@ -176,7 +176,7 @@
   document.getElementById('roster-close').addEventListener('click', () => { document.getElementById('event-roster').hidden = true; });
   const byId = id => document.getElementById(id);
   const month = byId('calendar-month'), grid = byId('calendar-grid'), agenda = byId('calendar-agenda');
-  const calendarGoogle = byId('calendar-google'), calendarStatus = byId('calendar-status');
+  const filters = byId('calendar-filters'), calendarStatus = byId('calendar-status');
   const dayKey = d => localDate(d).slice(0, 10);
   month.value = dayKey(new Date()).slice(0, 7);
   byId('calendar-zone').textContent = 'Times shown in ' + Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -193,6 +193,77 @@
     return { events, truncated: !!page };
   }
   const sourceName = i => ['SWS Community Events', 'SWS Team Meetings'][i] || 'SWS calendar';
+  let filterOwner = 'visitor';
+  const personal = 'My calendar · Busy times';
+  const localDates = new Map();
+  function calendarFilters(sources) {
+    const options = new Map();
+    const organizer = managing() && (google?.calendarReady || sources.length);
+    if (organizer) {
+      sources.forEach((id, i) => options.set('source-' + id, sourceName(i)));
+      if (!sources.length) options.set('google', 'Google meetings');
+    }
+    options.set('community', sourceName(0));
+    if (staff() || developer()) options.set('team', sourceName(1));
+    if (developer()) options.set('developers', 'Developer Meetings');
+    options.set('holidays', 'Holidays');
+    if (filterOwner !== 'visitor') {
+      options.set('personal', personal);
+      options.set('birthdays', 'Birthdays');
+    }
+    const controls = new Map();
+    filters.replaceChildren();
+    for (const [key, name] of options) {
+      if (controls.has(name)) continue;
+      const label = el('label', '', filters);
+      const input = el('input', '', label);
+      input.type = 'checkbox';
+      const storageKey = 'sws.calendar.v1:' + JSON.stringify([filterOwner, name]);
+      input.checked = !['personal', 'holidays', 'birthdays'].includes(key);
+      try {
+        const saved = localStorage.getItem(storageKey);
+        if (saved !== null) input.checked = saved === 'true';
+      } catch { /* Storage may be disabled. */ }
+      input.addEventListener('change', () => {
+        try { localStorage.setItem(storageKey, String(input.checked)); } catch {}
+      });
+      label.append(name);
+      controls.set(name, input);
+      if (key === 'holidays' || key === 'birthdays') {
+        const picker = el('input', '', filters);
+        picker.type = 'file';
+        picker.accept = '.ics,text/calendar';
+        picker.setAttribute('aria-label', name + ' calendar file');
+        const update = () => { picker.hidden = !input.checked; };
+        input.addEventListener('change', update);
+        update();
+        picker.onchange = async () => {
+          const file = picker.files[0];
+          if (!file) return;
+          try {
+            if (file.size > 1000000) throw Error();
+            const dates = [];
+            const content = (await file.text()).replace(/\r?\n[ \t]/g, '');
+            for (const block of content.split('BEGIN:VEVENT').slice(1)) {
+              const event = block.split('END:VEVENT')[0];
+              const date = /^DTSTART(?:;VALUE=DATE)?:(\d{4})(\d{2})(\d{2})$/m.exec(event);
+              if (!date || /^STATUS:CANCELLED$/m.test(event)) continue;
+              const repeat = /^RRULE:(.+)$/m.exec(event)?.[1];
+              if (repeat && repeat !== 'FREQ=YEARLY') continue;
+              dates.push({ date: date[1] + '-' + date[2] + '-' + date[3], yearly: !!repeat,
+                title: /^SUMMARY:(.+)$/m.exec(event)?.[1].slice(0, 150) || name });
+              if (dates.length > 2000) throw Error();
+            }
+            if (!dates.length) throw Error();
+            localDates.set(name, dates);
+            filters.onchange?.();
+          } catch { notify('Choose an ICS file under 1 MB with all-day dates or simple yearly repeats.'); }
+        };
+      }
+    }
+    filters.hidden = !controls.size;
+    return controls;
+  }
   async function loadCalendar() {
     if (detailId) return;
     const m = /^(\d{4})-(0[1-9]|1[0-2])$/.exec(month.value);
@@ -201,13 +272,16 @@
     const first = new Date(year, index, 1), last = new Date(year, index + 1, 1);
     const range = { start: first.toISOString(), end: last.toISOString() };
     grid.replaceChildren(); agenda.replaceChildren();
+    filters.onchange = null;
     calendarStatus.textContent = 'Loading calendar…';
     let sws;
     try { sws = await monthPages(prefix(), range, false); }
     catch (e) { calendarStatus.textContent = 'Could not load this month.'; throw e; }
-    let remote = { events: [] }, googleError = '';
+    let remote = { events: [] };
+    const sourceErrors = new Map();
     const sources = google?.displaySources || [];
-    if (managing() && (google?.calendarReady || sources.length) && calendarGoogle.checked) {
+    const controls = calendarFilters(sources);
+    if (managing() && (google?.calendarReady || sources.length)) {
       // The two reads share one account lease. Keep them sequential and isolate errors.
       for (let i = 0; i < (sources.length || 1); i++) {
         const name = sources.length ? sourceName(i) : 'Google Calendar';
@@ -216,44 +290,85 @@
             sources.length ? { ...range, source: String(i) } : range, true);
           remote.events.push(...part.events.map(e => ({ ...e, name, source: sources[i] })));
           remote.truncated ||= part.truncated;
-        } catch { googleError += ' Could not load ' + name + '.'; }
+        } catch { sourceErrors.set(name, ' Could not load ' + name + '.'); }
       }
     }
-    const linked = new Set(sws.events.filter(e => e.googleCalendar?.ownerId === me?.id && e.googleCalendar)
+    const linked = new Set(sws.events.filter(e => e.googleCalendar)
       .map(e => JSON.stringify([e.googleCalendar.calendarId, e.googleCalendar.eventId])));
-    const items = [
-      ...sws.events.map(e => ({ title: e.title, start: e.startsAt, end: e.endsAt, cancelled: e.status === 'cancelled', href: (me ? '/workspace/events/' : '/events/') + e.id })),
+    function eventCalendar(event) {
+      const i = sources.indexOf(event.googleCalendar?.calendarId);
+      if (event.visibility === 'developers') return 'Developer Meetings';
+      if (i >= 0) return sourceName(i);
+      return sourceName(event.visibility === 'staff' || event.visibility === 'test' ? 1 : 0);
+    }
+    const entries = [
+      ...sws.events.map(e => ({ category: eventCalendar(e), title: e.title, start: e.startsAt, end: e.endsAt, cancelled: e.status === 'cancelled', href: (me ? '/workspace/events/' : '/events/') + e.id })),
       ...remote.events.filter(e => !linked.has(JSON.stringify([e.source || google?.calendarId, e.eventId]))).map(e => ({ title: e.title, start: e.start, end: e.end, href: e.url, google: e.name }))
     ].filter(e => e.start && Number.isFinite(Date.parse(e.start)));
-    const allDay = v => /^\d{4}-\d{2}-\d{2}$/.test(v || '');
-    const local = v => new Date(allDay(v) ? v + 'T00:00:00' : v);
-    const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'full' });
-    const timeFormat = new Intl.DateTimeFormat(undefined, { timeStyle: 'short' });
-    const weekday = new Intl.DateTimeFormat(undefined, { weekday: 'short' });
-    for (let i = 0; i < 7; i++) el('strong', weekday.format(new Date(2024, 0, 7 + i)), grid);
-    for (let i = 0; i < first.getDay(); i++) el('div', '', grid).setAttribute('aria-hidden', 'true');
-    function item(parent, e, day) {
-      const start = local(e.start);
-      const label = (allDay(e.start) ? 'All day' : dayKey(start) === day ? timeFormat.format(start) : 'Continues') + ' · ' + e.title + (e.cancelled ? ' (cancelled)' : '') + (e.google ? ' · ' + e.google : '');
-      if (!e.href) { el('span', label, parent); return; }
-      const link = el('a', label, parent); link.href = e.href;
-      if (e.google) { link.target = '_blank'; link.rel = 'noopener noreferrer'; }
+    let busyDates = [], busyRequested = false;
+    async function refreshFilters() {
+      renderMonth();
+      if (!controls.get(personal)?.checked || busyRequested) return;
+      busyRequested = true;
+      try {
+        const data = await request('/api/workspace/availability');
+        if (!data.connected) sourceErrors.set(personal, ' Connect your personal calendar in My Workspace.');
+        else {
+          busyDates = data.busy.filter(b => Date.parse(b.start) < +last && Date.parse(b.end) > +first)
+            .map(b => ({ ...b, title: 'Busy', category: personal }));
+          sourceErrors.set(personal, ' Personal busy times cover the next 14 days only.');
+        }
+      } catch { sourceErrors.set(personal, ' Personal availability could not be verified.'); }
+      if (filters.onchange === refreshFilters) renderMonth();
     }
-    for (let d = new Date(first); d < last; d.setDate(d.getDate() + 1)) {
-      const day = dayKey(d), tomorrow = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1);
-      const events = items.filter(e => local(e.start) < tomorrow && (dayKey(local(e.start)) === day || local(e.end) > d)).sort((a,b) => local(a.start) - local(b.start));
-      const cell = el('div', '', grid); cell.className = 'community-calendar-day'; cell.setAttribute('role', 'group'); cell.setAttribute('aria-label', dateFormat.format(d));
-      el('strong', String(d.getDate()), cell);
-      events.forEach(e => item(cell, e, day));
-      if (events.length) {
-        const row = el('li', '', agenda); el('h3', dateFormat.format(d), row);
-        const ul = el('ul', '', row); events.forEach(e => item(el('li', '', ul), e, day));
+    function renderMonth() {
+      grid.replaceChildren();
+      agenda.replaceChildren();
+      const enabled = name => controls.get(name)?.checked !== false;
+      const items = [...entries, ...busyDates].filter(e => enabled(e.category || e.google));
+      for (const name of ['Holidays', 'Birthdays']) {
+        if (!controls.get(name)?.checked) continue;
+        if (!localDates.has(name)) sourceErrors.set(name, ' Choose a ' + name.toLowerCase() + ' ICS file. Dates stay in this tab.');
+        else sourceErrors.delete(name);
+        for (const entry of localDates.get(name) || []) {
+          const start = entry.yearly ? m[1] + entry.date.slice(4) : entry.date;
+          if (start.startsWith(m[0]) && start >= entry.date && dayKey(new Date(start + 'T00:00:00')) === start)
+            items.push({ title: entry.title, start });
+        }
       }
+      const googleError = [...sourceErrors].filter(([name]) => enabled(name)).map(([, message]) => message).join('');
+      const allDay = v => /^\d{4}-\d{2}-\d{2}$/.test(v || '');
+      const local = v => new Date(allDay(v) ? v + 'T00:00:00' : v);
+      const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'full' });
+      const timeFormat = new Intl.DateTimeFormat(undefined, { timeStyle: 'short' });
+      const weekday = new Intl.DateTimeFormat(undefined, { weekday: 'short' });
+      for (let i = 0; i < 7; i++) el('strong', weekday.format(new Date(2024, 0, 7 + i)), grid);
+      for (let i = 0; i < first.getDay(); i++) el('div', '', grid).setAttribute('aria-hidden', 'true');
+      function item(parent, e, day) {
+        const start = local(e.start);
+        const label = (allDay(e.start) ? 'All day' : dayKey(start) === day ? timeFormat.format(start) : 'Continues') + ' · ' + e.title + (e.cancelled ? ' (cancelled)' : '') + (e.google ? ' · ' + e.google : '');
+        if (!e.href) { el('span', label, parent); return; }
+        const link = el('a', label, parent); link.href = e.href;
+        if (e.google) { link.target = '_blank'; link.rel = 'noopener noreferrer'; }
+      }
+      for (let d = new Date(first); d < last; d.setDate(d.getDate() + 1)) {
+        const day = dayKey(d), tomorrow = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1);
+        const events = items.filter(e => local(e.start) < tomorrow && (dayKey(local(e.start)) === day || local(e.end) > d)).sort((a,b) => local(a.start) - local(b.start));
+        const cell = el('div', '', grid); cell.className = 'community-calendar-day'; cell.setAttribute('role', 'group'); cell.setAttribute('aria-label', dateFormat.format(d));
+        el('strong', String(d.getDate()), cell);
+        events.forEach(e => item(cell, e, day));
+        if (events.length) {
+          const row = el('li', '', agenda); el('h3', dateFormat.format(d), row);
+          const ul = el('ul', '', row); events.forEach(e => item(el('li', '', ul), e, day));
+        }
+      }
+      calendarStatus.textContent = (items.length ? items.length + (items.length === 1 ? ' event shown.' : ' events shown.') : 'No events this month.') + (sws.truncated || remote.truncated ? ' Some events were omitted from this busy month.' : '') + googleError;
     }
-    calendarStatus.textContent = (items.length ? items.length + (items.length === 1 ? ' event shown.' : ' events shown.') : 'No events this month.') + (sws.truncated || remote.truncated ? ' Some events were omitted from this busy month.' : '') + googleError;
+    filters.onchange = refreshFilters;
+    await refreshFilters();
   }
   byId('calendar-load').addEventListener('click', () => action(loadCalendar));
-  calendarGoogle.addEventListener('change', () => action(loadCalendar));
+
   for (const [id, offset] of [['calendar-prev', -1], ['calendar-next', 1]]) byId(id).addEventListener('click', () => action(async () => {
     const [y,m] = month.value.split('-').map(Number);
     if (!y || !m) throw Error('Choose a valid month.');
@@ -360,13 +475,7 @@
       byId('google-series').replaceChildren();
       byId('sync-state').textContent = '';
     }
-    const sources = google.displaySources || [];
-    const control = byId('calendar-google-control');
-    if (control.hidden && sources.length) calendarGoogle.checked = true;
-    control.hidden = !google.calendarReady && !sources.length;
-    byId('calendar-google-label').textContent = sources.length
-      ? 'Show ' + sources.map((_, i) => sourceName(i)).join(' and ') : 'Include Google meetings';
-    if (control.hidden && calendarGoogle.checked) { calendarGoogle.checked = false; grid.replaceChildren(); agenda.replaceChildren(); calendarStatus.textContent = 'Select Show month to refresh the SWS calendar.'; }
+
   }
   document.getElementById('google-connect').addEventListener('click', () => action(async () => { const d = await request('/api/workspace/google-calendar/connect', 'POST', {}), u = new URL(d.url); if (u.origin !== 'https://accounts.google.com') throw Error('Invalid Google connection address.'); location.assign(u.href); }));
   document.getElementById('google-create-calendar').addEventListener('click', () => action(async () => { await request('/api/workspace/google-calendar/calendar', 'POST', {}); await googleStatus(); await load(); notify('Your SWS Google calendar is ready. Link an event using its Google Calendar button.'); }));
@@ -402,6 +511,7 @@
     const response = await fetch('/api/workspace/me', { credentials: 'same-origin' });
     if (response.ok) {
       const account = await response.json();
+      filterOwner = account.id || 'visitor';
       if (!account.publicAccount) me = account;
     }
     document.getElementById('organizer').hidden = !managing();
