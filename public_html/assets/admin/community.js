@@ -67,6 +67,10 @@
             });
           }
           if (event.googleCalendar?.test) el('p', 'Private test copy created. Changes stay in Preview.', card);
+        } else if (event.googleCalendar?.external) {
+          el('p', 'Imported meeting · Edit the original in Google Calendar.', card);
+        } else if (google.writeReady === false) {
+          el('p', 'This connection can review meetings only.', card);
         } else if (owner) {
           if (event.firstOccurrence && new Date(event.startsAt) > new Date() && !event.googleCalendar && !event.exception && event.status === 'scheduled') {
             button('Publish series to Google', card, async () => {
@@ -86,7 +90,7 @@
         if (event.googleCalendar?.url) { const u = new URL(event.googleCalendar.url); if (u.protocol === 'https:' && ['www.google.com', 'calendar.google.com'].includes(u.hostname)) { const a = el('a', 'Open in Google Calendar', card); a.href = u.href; a.target = '_blank'; a.rel = 'noopener noreferrer'; } }
         if (event.googleCalendar?.meetStatus === 'pending') el('p', 'Google Meet is being prepared. Refresh the Google link shortly.', card);
         if (event.googleCalendar?.masterId) el('p', 'Google recurring meeting · edits apply to this date only.', card);
-        if (!google.preview && event.googleCalendar && event.googleCalendar.swsVersion !== event.version) el('p', 'This event changed in SWS. Sync it to update Google Calendar.', card);
+        if (!google.preview && !event.googleCalendar?.external && event.googleCalendar && event.googleCalendar.swsVersion !== event.version) el('p', 'This event changed in SWS. Sync it to update Google Calendar.', card);
       }
       if (managing()) { button('Edit event', card, () => edit(event)); button('RSVP and attendance', card, () => roster(event)); }
     } else el('p', 'Sign in with an approved membership to RSVP and join.', card);
@@ -464,6 +468,8 @@
     google = await request('/api/workspace/google-calendar');
     document.getElementById('google-calendar-state').textContent = !google.configured ? 'Google Calendar is awaiting administrator setup. You can save SWS events without a meeting link.' : !google.connected ? 'Connect your Google account to access your SWS calendar.' : !google.calendarReady ? (google.calendarCreationUnknown ? 'Calendar creation could not be confirmed. Contact an administrator before creating another.' : 'Connected as ' + google.email + '. Create your SWS business calendar next.') : 'Connected as ' + google.email + '. Ready to link events and request Google Meet rooms.';
     showSource(google);
+    if (!google.preview && google.connected && google.calendarReady && !google.writeReady)
+      byId('google-calendar-state').textContent = 'Connected as ' + google.email + '. Calendar imports only.';
     if (google.preview && google.connected && google.calendarReady)
       byId('google-calendar-state').textContent = 'Connected as ' + google.email + '. Real Google meetings are read-only in Preview.';
     document.getElementById('google-connect').hidden = !google.configured;
@@ -496,7 +502,7 @@
     GOOGLE_CALLBACK: 'Google returned an incomplete connection response. Start a new connection from this page.',
     GOOGLE_CLIENT: 'Google rejected the OAuth client credentials. An administrator must check that the Vercel client ID and secret belong to the same Google Web application client.',
     GOOGLE_GRANT: 'Google rejected the authorization code. Start a fresh connection. If this repeats, an administrator must check the callback URI and OAuth client settings.',
-    GOOGLE_REDIRECT: 'The Google callback URI does not match. An administrator must register the exact Preview callback URI on the Google OAuth client.',
+    GOOGLE_REDIRECT: 'The Google callback URI does not match. An administrator must register the exact callback URI on the Google OAuth client.',
     GOOGLE_TOKEN_RESPONSE: 'Google did not return the credentials needed for a lasting connection. Reconnect and approve the requested access.',
     GOOGLE_RECONNECT: 'Google authorization could not be completed. Start a fresh connection.',
     GOOGLE_PERMISSION: 'Google did not allow access or did not provide a verified email. Check that this Google account is a listed test user and approve the requested permissions.',

@@ -1,5 +1,7 @@
 # SWS-14 / SWS-33 workspace Preview
 
+For production deployment, see [workspace-release.md](workspace-release.md). The original Preview instructions follow.
+
 Use the PR #21 branch Preview only. Configure the existing admin and staff settings, a separate Preview database, mail sender and auth secret. Set `SWS_AUTH_ORIGIN` to the canonical HTTPS branch origin and `SWS_PUBLIC_ACCOUNTS_ENABLED=true`. Public registration and the professional profile API require staff support and `VERCEL_ENV=preview`. Disable the flag to close public access without deleting records.
 
 ## Pages and access

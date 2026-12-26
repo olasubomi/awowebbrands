@@ -5,7 +5,7 @@ const { randomBytes } = require('node:crypto');
 const { createApp } = require('../app');
 const { createStaffAccess } = require('../lib/staff-access');
 const { buildFixture } = require('./helpers/auth-fixture');
-async function fixture(t, publicAccounts = false) {
+async function fixture(t, publicAccounts = false, environment = 'preview') {
   const members = new Map(), preferences = new Map(), profiles = new Map(), origin = 'http://localhost:4000';
   const store = {
     async adminLimit() { return { allowed: true }; },
@@ -22,7 +22,7 @@ async function fixture(t, publicAccounts = false) {
   const config = { origin, secret: randomBytes(32).toString('hex'), emails: new Set(['admin@example.com']), prefix: 'staff_test_' };
   const access = createStaffAccess(config, store, true); config.allowEmail = async email => await access.allowed(email) || (publicAccounts && !await access.member(email));
   const f = await buildFixture(config);
-  const env = { ...(publicAccounts ? { VERCEL_ENV: 'preview', SWS_PUBLIC_ACCOUNTS_ENABLED: 'true', SWS_SCHEDULING_ENABLED: 'true' } : {}), SWS_ADMIN_ENABLED: 'true', SWS_STAFF_ENABLED: 'true', SWS_AUTH_ORIGIN: origin, SWS_AUTH_SECRET: config.secret, SWS_ADMIN_EMAILS: 'admin@example.com', SWS_PRODUCT_MANAGER_EMAILS: 'admin@example.com' };
+  const env = { ...(publicAccounts ? { VERCEL_ENV: environment, SWS_PUBLIC_ACCOUNTS_ENABLED: 'true', SWS_SCHEDULING_ENABLED: 'true' } : {}), SWS_ADMIN_ENABLED: 'true', SWS_STAFF_ENABLED: 'true', SWS_AUTH_ORIGIN: origin, SWS_AUTH_SECRET: config.secret, SWS_ADMIN_EMAILS: 'admin@example.com', SWS_PRODUCT_MANAGER_EMAILS: 'admin@example.com' };
   const app = createApp({ env, store, authRuntime: f.runtime, enablePhoneVerification: false });
   const listener = app.listen(0, '127.0.0.1'); await new Promise(r => listener.once('listening', r)); t.after(() => new Promise(r => listener.close(r)));
   const request = (path, cookie, method = 'GET', body, requestOrigin = origin) => fetch(`http://127.0.0.1:${listener.address().port}` + path, { method, redirect: 'manual', headers: { Cookie: cookie || '', ...(method === 'GET' ? {} : { Origin: requestOrigin, 'Content-Type': 'application/json' }) }, ...(body ? { body: JSON.stringify(body) } : {}) });
@@ -95,8 +95,9 @@ test('legacy Employee role retains workspace access without inventing a Develope
   assert.equal(member.relationship, 'employee'); assert.deepEqual(member.roles, ['product-manager']); assert.ok(member.permissions.includes('workspace:read')); assert.deepEqual(record.roles, ['employee', 'product-manager']);
 });
 
-test('public preview accounts share OTP and profile without inheriting staff grants or another profile', async t => {
-  const s = await fixture(t, true);
+for (const environment of ['preview', 'production']) {
+test(environment + ' accounts share OTP and profile without inheriting staff grants or another profile', async t => {
+  const s = await fixture(t, true, environment);
   const signedOut = await s.request('/workspace/profile');
   assert.equal(signedOut.headers.get('location'), '/login?next=%2Fworkspace%2Fprofile');
   assert.equal((await s.request('/api/workspace/profile')).status, 401);
@@ -132,8 +133,8 @@ test('public preview accounts share OTP and profile without inheriting staff gra
   assert.equal(s.sent.length, before);
 });
 
-test('profile patches persist across OTP sessions, isolate accounts and preserve legacy preferences', async t => {
-  const s = await fixture(t, true);
+test(environment + ' profile patches persist across OTP sessions, isolate accounts and preserve legacy preferences', async t => {
+  const s = await fixture(t, true, environment);
   const url = '/api/workspace/professional-profile';
   const read = async cookie => (await s.request(url, cookie)).json();
   assert.equal((await s.request(url)).status, 401);
@@ -156,8 +157,8 @@ test('profile patches persist across OTP sessions, isolate accounts and preserve
   assert.equal((await read(fresh)).skills, undefined);
 });
 
-test('invalid profile writes cannot alter saved fields, grant staff access or select an owner', async t => {
-  const s = await fixture(t, true), cookie = await s.login('owner@example.com');
+test(environment + ' invalid profile writes cannot alter saved fields, grant staff access or select an owner', async t => {
+  const s = await fixture(t, true, environment), cookie = await s.login('owner@example.com');
   const url = '/api/workspace/professional-profile';
   for (const body of [{}, [], { roles: ['admin'] }, { userId: 'another', skills: 'JS' },
     { 'skills.level': 'beginner' }, { skills: ['JS'] }, { skills: null }, { skills: 'x'.repeat(301) },
@@ -170,8 +171,8 @@ test('invalid profile writes cannot alter saved fields, grant staff access or se
   assert.equal(s.members.size, 0);
 });
 
-test('Preview honors existing invitations and blocks expired invitations without public fallback', async t => {
-  const s = await fixture(t, true), admin = await s.login('admin@example.com');
+test(environment + ' honors existing invitations and blocks expired invitations without public fallback', async t => {
+  const s = await fixture(t, true, environment), admin = await s.login('admin@example.com');
   for (const email of ['invite@example.com', 'expired@example.com']) {
     const response = await s.request('/api/admin/team', admin, 'POST',
       { email, roles: ['developer'], relationship: 'contractor' });
@@ -189,3 +190,4 @@ test('Preview honors existing invitations and blocks expired invitations without
   assert.deepEqual((await (await s.request('/api/workspace/me', cookie)).json()).roles, ['developer']);
   assert.equal((await s.request('/admin/team', cookie)).status, 403);
 });
+}

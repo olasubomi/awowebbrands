@@ -1,5 +1,7 @@
 # SWS-38 · Recurring events and Google Calendar in Preview
 
+For production deployment, see [workspace-release.md](workspace-release.md). The original Preview instructions follow.
+
 ## Organizer workflow
 
 Use **Workspace → Events → Create event**. The date and time inputs use the device clock. The selected event time zone determines subsequent wall times and the inclusive last date. Select daily, weekly or monthly, an interval from 1 to 12 and optional weekdays. Include the first date’s weekday. Leave the end date empty for an ongoing schedule.

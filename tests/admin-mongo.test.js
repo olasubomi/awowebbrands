@@ -125,3 +125,21 @@ test('MongoDB adapter signs in and atomically consumes codes; inquiry updates pr
   const b = await other.adminLimit('same-address', 1, 600, Date.now());
   assert.equal(a.allowed, true); assert.equal(b.allowed, false);
 });
+
+test('production profiles use a separate collection and preserve legacy values with the same owner ID', { skip: !process.env.SWS_TEST_MONGODB_URI }, async t => {
+  const uri = process.env.SWS_TEST_MONGODB_URI;
+  const database = 'sws_profile_test_' + randomBytes(8).toString('hex');
+  const client = await new MongoClient(uri).connect(), db = client.db(database);
+  const env = { MONGODB_URI: uri, MONGODB_DB: database };
+  const prod = createMongoStore({ ...env, VERCEL_ENV: 'production' });
+  const preview = createMongoStore({ ...env, VERCEL_ENV: 'preview' });
+  t.after(async () => { await prod.close(); await preview.close(); await db.dropDatabase(); await client.close(); });
+  const id = randomUUID();
+  await db.collection('sws_profiles_prod').insertOne({ _id: id, trainingInterest: true, professionalProfile: { skills: 'Design' } });
+  await preview.setProfessionalProfile(id, { displayName: 'Preview only' });
+  await prod.setProfessionalProfile(id, { displayName: 'Production only' });
+  assert.deepEqual(await prod.getProfessionalProfile(id), { skills: 'Design', displayName: 'Production only' });
+  assert.deepEqual(await preview.getProfessionalProfile(id), { displayName: 'Preview only' });
+  assert.equal(await prod.getTrainingInterest(id), true);
+  assert.equal(await preview.getTrainingInterest(id), false);
+});

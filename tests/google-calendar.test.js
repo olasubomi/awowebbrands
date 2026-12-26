@@ -297,3 +297,36 @@ test('organizer display reads only the two configured calendars without changing
   assert.equal(f.connections.get('u').calendarId, null);
   assert.ok(f.calls.filter(c => c.url.includes('/calendars/')).every(c => c.method === 'GET'));
 });
+
+test('production shared sync requires opt-in and never redirects organizer exports to the review source', async () => {
+  const env = { VERCEL_ENV: 'production', SWS_GOOGLE_CALENDAR_ENABLED: 'true',
+    SWS_GOOGLE_CALENDAR_CLIENT_ID: 'client', SWS_GOOGLE_CALENDAR_CLIENT_SECRET: 'fixture',
+    SWS_GOOGLE_CALENDAR_ENCRYPTION_KEY: randomBytes(32).toString('base64'),
+    SWS_GOOGLE_DISPLAY_IDS: 'c_abc@group.calendar.google.com,c_def@group.calendar.google.com' };
+  const config = () => googleCalendarConfig(env, 'https://example.test');
+  assert.deepEqual(config().calendars, []);
+  env.SWS_GOOGLE_SHARED_SYNC_ENABLED = 'true';
+  assert.equal(config().preview, false);
+  assert.deepEqual(config().calendars, env.SWS_GOOGLE_DISPLAY_IDS.split(','));
+  const f = fixture({ request(url) {
+    if (url.endsWith('/calendars/team')) return Response.json({ id: 'team' });
+    if (url.includes('/events?') && url.includes('/team/')) return Response.json({ items: [] });
+  } });
+  await f.connect();
+  await f.service.createCalendar('u');
+  f.config.productionSync = true;
+  f.config.calendars.push('sws-calendar', 'team');
+  await f.service.select('u', 'team');
+  await f.service.refresh('u', { async refreshGoogle(window, user, id) {
+    assert.equal(window.autoPublic, false);
+    assert.equal(id, 'team');
+    return { refreshedAt: new Date() };
+  } }, undefined, ['public'], undefined, 'public', true);
+  f.event.visibility = 'developers';
+  await f.service.sync('u', f.data, f.event._id, 0, false);
+  const write = f.calls.find(c => c.method === 'POST' && c.url.includes('/events'));
+  assert.match(write.url, /calendars\/sws-calendar\/events/);
+  assert.equal(JSON.parse(write.body).visibility, 'private');
+  f.event.googleCalendar.external = true;
+  await assert.rejects(f.service.sync('u', f.data, f.event._id, f.event.version, false), { code: 'GOOGLE_IMPORTED' });
+});
